@@ -394,6 +394,13 @@ dialog::backdrop { background: rgba(5, 10, 25, .55); }
 .notice { background: var(--warn-bg); color: var(--warn); padding: 8px 12px; border-radius: 10px; }
 .notes { white-space: pre-line; }
 
+/* Company logo */
+.logo-preview { display: grid; place-items: center; min-height: 120px; padding: 14px; border: 1px dashed var(--border); border-radius: 12px; background: #fff; color: #5b6680; font-size: .85rem; }
+.logo-preview img { display: block; max-width: 100%; max-height: 110px; }
+.file-input { position: absolute; width: 1px; height: 1px; min-height: 0 !important; opacity: 0; overflow: hidden; }
+label.btn { position: relative; cursor: pointer; }
+label.btn:focus-within { outline: 2px solid var(--sky); outline-offset: 2px; }
+
 #print-area { display: none; }
 @page { size: A4; margin: 14mm; }
 @media print {
@@ -401,6 +408,7 @@ dialog::backdrop { background: rgba(5, 10, 25, .55); }
   body > *:not(#print-area) { display: none !important; }
   #print-area { display: block; overflow-wrap: anywhere; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   #print-area header { display: flex; justify-content: space-between; gap: 24px; border-bottom: 2px solid #37b1e6; padding-bottom: 12px; }
+  .p-logo { display: block; max-width: 55mm; max-height: 24mm; margin-bottom: 8px; }
   #print-area h1 { font-size: 17pt; }
   #print-area h2 { font-size: 20pt; color: #196fb5; }
   #print-area h3 { font-size: 8.5pt; color: #196fb5; text-transform: uppercase; }

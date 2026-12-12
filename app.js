@@ -447,6 +447,10 @@
             </div>
           </form>
           <div class="stack" style="align-content:start">
+            <section class="card">
+              <div class="card-head"><h2>Company logo</h2></div>
+              <div class="card-body stack" id="logo-body">${logoPanel()}</div>
+            </section>
             <form class="card" data-form="currency">
               <div class="card-head"><h2>Custom currencies</h2></div>
               <div class="card-body stack">
@@ -472,6 +476,86 @@
         </div>`;
     }
   };
+
+  /* ================= Company logo ================= */
+  // Only accept our own saved image data, never an arbitrary string from storage
+  const savedLogo = () => {
+    const logo = state.settings.logo;
+    return logo && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(logo.data) && logo.width > 0 && logo.height > 0 ? logo : null;
+  };
+
+  function logoPanel() {
+    const logo = savedLogo();
+    return `
+      <div class="logo-preview">${logo ? `<img src="${logo.data}" alt="Your company logo">` : '<span>No logo yet</span>'}</div>
+      <p class="small muted">PNG, JPG or WEBP, up to 8 MB. Appears on quotations and invoices. Saved as soon as you choose it.</p>
+      <p class="form-error" id="logo-error" role="alert"></p>
+      <div class="actions">
+        <label class="btn">${icon('plus')}${logo ? 'Replace logo' : 'Upload logo'}<input type="file" id="logo-input" class="file-input" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"></label>
+        ${logo ? button('Remove logo', 'remove-logo', { cls: 'danger' }) : ''}
+      </div>`;
+  }
+
+  // Shrinks the image (keeping its proportions) so it fits in LocalStorage and in the PDF
+  function prepareLogo(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      const fail = () => { URL.revokeObjectURL(url); reject(new Error('That image could not be read. Try another file.')); };
+      img.onerror = fail;
+      img.onload = () => {
+        try {
+          const scale = Math.min(1, 600 / img.naturalWidth, 300 / img.naturalHeight);
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+          canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          let data = canvas.toDataURL('image/png'); // PNG keeps transparency
+          if (data.length > 300000) { // photo-like images are far smaller as JPEG on white
+            ctx.globalCompositeOperation = 'destination-over';
+            ctx.fillStyle = '#fff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            data = canvas.toDataURL('image/jpeg', .9);
+          }
+          URL.revokeObjectURL(url);
+          resolve({ data, width: canvas.width, height: canvas.height });
+        } catch (error) { fail(); }
+      };
+      img.src = url;
+    });
+  }
+
+  // Returns false (and keeps the previous logo) if the browser cannot store it
+  function storeLogo(logo) {
+    const previous = state.settings.logo;
+    state.settings.logo = logo;
+    save();
+    if (storageWorks) return true;
+    state.settings.logo = previous;
+    save();
+    return false;
+  }
+
+  const refreshLogoPanel = () => { const body = $('#logo-body'); if (body) body.innerHTML = logoPanel(); };
+
+  async function uploadLogo(input) {
+    const file = input.files[0];
+    input.value = ''; // lets the same file be chosen again
+    if (!file) return;
+    const showError = (message) => { const el = $('#logo-error'); if (el) el.textContent = message; };
+    const typeOk = /^image\/(png|jpeg|webp)$/.test(file.type) || (!file.type && /\.(png|jpe?g|webp)$/i.test(file.name));
+    if (!typeOk) return showError('Please choose a PNG, JPG or WEBP image.');
+    if (file.size > 8 * 1024 * 1024) return showError('That image is over 8 MB. Please choose a smaller one.');
+    try {
+      const logo = await prepareLogo(file);
+      if (!storeLogo(logo)) return showError('The browser could not save this logo. Storage may be full or blocked.');
+      refreshLogoPanel();
+      toast('Logo saved');
+    } catch (error) {
+      showError(error.message);
+    }
+  }
 
   function chatBubbles(text) {
     return `<div class="msg user">${esc(text)}</div><div class="msg system">Saved. AI replies are not connected yet; they arrive in the next development phase.</div>`;
@@ -769,6 +853,7 @@
     const status = isQuote ? doc.status : invoiceStatus(doc);
     return {
       doc, c, s,
+      logo: savedLogo(),
       title: isQuote ? 'QUOTATION' : 'INVOICE',
       // Internal quote decisions stay off the customer's copy
       stamp: ['draft', 'paid', 'overdue'].includes(status) ? status.toUpperCase() : '',
@@ -836,6 +921,15 @@
     pdf.setFillColor(...SKY).rect(0, 0, W, 3, 'F');
     const business = wrap(d.s.business, 104, 16, true);
     y = 18;
+    if (d.logo) {
+      // Fit inside a 55 x 24 mm box without stretching
+      const scale = Math.min(55 / d.logo.width, 24 / d.logo.height);
+      const w = d.logo.width * scale, h = d.logo.height * scale;
+      try {
+        pdf.addImage(d.logo.data, d.logo.data.startsWith('data:image/png') ? 'PNG' : 'JPEG', L, 9, w, h, 'logo', 'FAST');
+        y = 9 + h + 8;
+      } catch (error) { console.warn('Logo left out of PDF', error); }
+    }
     text(business, L, y, { size: 16, bold: true });
     y += business.length * 6.5;
     d.from.forEach((line) => {
@@ -954,7 +1048,7 @@
     const lines = (list) => list.map((l) => `<div>${esc(l)}</div>`).join('');
     $('#print-area').innerHTML = `
       <header>
-        <div><h1>${esc(d.s.business)}</h1>${lines(d.from)}</div>
+        <div>${d.logo ? `<img class="p-logo" src="${d.logo.data}" alt="">` : ''}<h1>${esc(d.s.business)}</h1>${lines(d.from)}</div>
         <div class="p-meta"><h2>${d.title}</h2>${d.meta.map(([k, v]) => `<div><span>${k}</span> <strong>${esc(v)}</strong></div>`).join('')}${d.stamp ? `<div class="p-stamp ${d.stamp.toLowerCase()}">${d.stamp}</div>` : ''}</div>
       </header>
       <section><h3>${d.title === 'INVOICE' ? 'Bill to' : 'Prepared for'}</h3><strong>${esc(d.c.company || d.c.name)}</strong>${lines(d.to)}</section>
@@ -1056,6 +1150,11 @@
     'new-invoice': () => docForm('invoice'),
     'edit-quote': (el) => docForm('quote', { id: el.dataset.id }),
     'edit-invoice': (el) => docForm('invoice', { id: el.dataset.id }),
+    'remove-logo': () => {
+      storeLogo(null);
+      refreshLogoPanel();
+      toast('Logo removed');
+    },
     'pdf-quote': (el) => downloadPdf('quote', el.dataset.id, el),
     'pdf-invoice': (el) => downloadPdf('invoice', el.dataset.id, el),
     'print-quote': (el) => printDocument('quote', el.dataset.id),
@@ -1167,7 +1266,9 @@
 
   document.addEventListener('change', (e) => {
     const t = e.target;
-    if (t.id === 'quick-currency') {
+    if (t.id === 'logo-input') {
+      uploadLogo(t);
+    } else if (t.id === 'quick-currency') {
       state.settings.currency = t.value;
       ui.chartCurrency = null;
       commit(`Default currency set to ${t.value}`);
