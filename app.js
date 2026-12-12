@@ -34,6 +34,7 @@
     plus: '<path d="M12 5v14M5 12h14"/>',
     send: '<path d="M21 3L3 11l7 3 3 7z"/><path d="M10 14l11-11"/>',
     download: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
+    eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
     print: '<path d="M7 9V3h10v6M7 18H4V9h16v9h-3M7 14h10v7H7z"/>'
   };
   const icon = (name) => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -46,8 +47,20 @@
   const BUILT_IN_CURRENCIES = [
     { code: 'USD', name: 'US Dollar', symbol: '$' },
     { code: 'ZAR', name: 'South African Rand', symbol: 'R' },
-    { code: 'ZiG', name: 'Zimbabwe Gold', symbol: 'ZiG' }
+    { code: 'ZiG', name: 'Zimbabwe Gold', symbol: 'ZiG' },
+    { code: 'EUR', name: 'Euro', symbol: '€' },
+    { code: 'GBP', name: 'British Pound', symbol: '£' },
+    { code: 'BWP', name: 'Botswana Pula', symbol: 'P' },
+    { code: 'ZMW', name: 'Zambian Kwacha', symbol: 'K' },
+    { code: 'NAD', name: 'Namibian Dollar', symbol: 'N$' },
+    { code: 'KES', name: 'Kenyan Shilling', symbol: 'KSh' }
   ];
+
+  const TEMPLATES = { modern: 'Modern Professional', executive: 'Executive', corporate: 'Corporate Blue' };
+  const DEFAULT_ACCENT = '#196fb5';
+  const hexColour = (v) => /^#[0-9a-f]{6}$/i.test(v || '') ? v : DEFAULT_ACCENT;
+  // Documents saved before templates existed keep the original look
+  const styleOf = (doc) => ({ template: TEMPLATES[doc.template] ? doc.template : 'modern', accent: hexColour(doc.accent) });
 
   /* ================= Demo data ================= */
   function seed() {
@@ -123,7 +136,8 @@
       version: 1,
       settings: {
         business: 'Your Business Name', owner: 'Demo User', email: 'hello@example.com', phone: '+263 77 000 0000',
-        address: 'Harare, Zimbabwe', taxNumber: '', taxRate: 15, currency: 'USD', terms: 'Quotation valid for 30 days. 50% deposit to begin work.', invoiceTerms: ''
+        address: 'Harare, Zimbabwe', taxNumber: '', taxRate: 15, currency: 'USD', terms: 'Quotation valid for 30 days. 50% deposit to begin work.', invoiceTerms: '',
+        template: 'modern', accent: DEFAULT_ACCENT, paymentTerms: ''
       },
       customCurrencies: [],
       theme: window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
@@ -157,7 +171,7 @@
   save();
 
   /* ================= Domain ================= */
-  const currencies = () => [...BUILT_IN_CURRENCIES, ...state.customCurrencies];
+  const currencies = () => [...BUILT_IN_CURRENCIES.filter((b) => !state.customCurrencies.some((c) => c.code === b.code.toUpperCase())), ...state.customCurrencies];
   const currency = (code) => currencies().find((c) => c.code === code) || { code, name: code, symbol: code };
   const money = (amount, code = state.settings.currency) =>
     `${currency(code).symbol} ${Number(amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -166,9 +180,13 @@
 
   const totals = (doc) => {
     const subtotal = round(doc.items.reduce((s, i) => s + round(i.qty * i.price), 0));
-    const tax = round(subtotal * (doc.taxRate || 0) / 100);
-    return { subtotal, tax, total: round(subtotal + tax) };
+    const value = Math.max(0, Number(doc.discount) || 0);
+    const discount = Math.min(subtotal, doc.discountType === 'amount' ? round(value) : round(subtotal * value / 100));
+    const net = round(subtotal - discount);
+    const tax = round(net * (doc.taxRate || 0) / 100);
+    return { subtotal, discount, tax, total: round(net + tax) };
   };
+  const discountLabel = (doc) => doc.discountType === 'amount' ? 'Discount' : `Discount (${Number(doc.discount) || 0}%)`;
   const byId = (list, id) => list.find((x) => x.id === id);
   const customer = (id) => byId(state.customers, id) || { name: 'Removed customer', company: '—' };
   const invoiceStatus = (inv) => inv.status === 'unpaid' && inv.dueDate < today() ? 'overdue' : inv.status;
@@ -441,8 +459,10 @@
               ${input('Tax / VAT number', 'taxNumber')}
               ${input('Default tax rate (%)', 'taxRate', 'number', 'min="0" max="100" step="0.01" required')}
               <label class="field"><span>Default currency</span><select name="currency">${currencyOptions(s.currency)}</select></label>
-              <label class="field full"><span>Default quotation terms</span><textarea name="terms" rows="3">${esc(s.terms)}</textarea></label>
+              <label class="field full"><span>Default quotation payment terms</span><textarea name="paymentTerms" rows="2">${esc(s.paymentTerms)}</textarea></label>
+              <label class="field full"><span>Default quotation notes and conditions</span><textarea name="terms" rows="3">${esc(s.terms)}</textarea></label>
               <label class="field full"><span>Default invoice payment terms</span><textarea name="invoiceTerms" rows="3" placeholder="e.g. payment methods, bank details, reference to use">${esc(s.invoiceTerms)}</textarea></label>
+              <div class="full stack">${templatePicker(styleOf(s))}<p class="small muted">Applies to new documents. Saved ones keep their own template and colour.</p></div>
               <div class="full"><button class="btn primary" type="submit">Save settings</button></div>
             </div>
           </form>
@@ -710,8 +730,21 @@
     <button type="button" class="icon-btn" data-action="remove-line" aria-label="Remove line">${icon('close')}</button>
   </div>`;
 
+  const templatePicker = ({ template, accent }) => `
+    <fieldset class="tpl-field"><legend>Template</legend>
+      <div class="tpl-grid" style="--accent:${accent}">${Object.entries(TEMPLATES).map(([key, name]) => `
+        <label class="tpl-card"><input type="radio" name="template" value="${key}"${key === template ? ' checked' : ''}>
+          <span class="thumb thumb-${key}" aria-hidden="true"><i></i><b></b><b></b><b></b></span><span>${name}</span></label>`).join('')}
+      </div>
+    </fieldset>
+    <label class="field"><span>Brand colour</span><input type="color" name="accent" value="${accent}"></label>`;
+
   const readDoc = (form) => ({
     currency: val(form, 'currency'),
+    template: form.elements.template.value,
+    accent: form.elements.accent.value,
+    discountType: val(form, 'discountType'),
+    discount: Math.max(0, Number(val(form, 'discount')) || 0),
     taxRate: Number(val(form, 'taxRate')) || 0,
     items: $$('.line-item', form).map((row) => ({
       desc: $('.f-desc', row).value.trim(),
@@ -723,6 +756,7 @@
   const totalsHtml = (doc) => {
     const t = totals(doc);
     return `<div><span>Subtotal</span><span>${esc(money(t.subtotal, doc.currency))}</span></div>
+      ${t.discount ? `<div><span>${esc(discountLabel(doc))}</span><span>-${esc(money(t.discount, doc.currency))}</span></div>` : ''}
       <div><span>Tax (${esc(doc.taxRate)}%)</span><span>${esc(money(t.tax, doc.currency))}</span></div>
       <div class="grand"><span>Total</span><span>${esc(money(t.total, doc.currency))}</span></div>`;
   };
@@ -738,7 +772,9 @@
       customerId: customerId || state.customers[0].id, date: today(),
       validUntil: addDays(30), dueDate: addDays(14), status: isQuote ? 'draft' : 'unpaid',
       currency: state.settings.currency, taxRate: state.settings.taxRate,
-      items: [{ desc: '', qty: 1, price: '' }], notes: (isQuote ? state.settings.terms : state.settings.invoiceTerms) || ''
+      items: [{ desc: '', qty: 1, price: '' }], notes: (isQuote ? state.settings.terms : state.settings.invoiceTerms) || '',
+      paymentTerms: isQuote ? state.settings.paymentTerms || '' : '',
+      template: state.settings.template, accent: state.settings.accent, discountType: 'percent', discount: 0
     };
     const endKey = isQuote ? 'validUntil' : 'dueDate';
     const statuses = isQuote ? ['draft', 'pending', 'approved', 'declined'] : ['unpaid', 'paid'];
@@ -755,16 +791,23 @@
       <div class="stack" id="lines">${doc.items.map(lineItem).join('')}</div>
       <div>${button('Add line', 'add-line', { ic: 'plus', cls: 'sm' })}</div>
       <label class="field"><span>Tax rate (%)</span><input type="number" name="taxRate" min="0" max="100" step="0.01" required value="${esc(doc.taxRate)}"></label>
-      <label class="field"><span>${isQuote ? 'Notes and terms' : 'Payment terms and notes'}</span><textarea name="notes" rows="3">${esc(doc.notes)}</textarea></label>
-      <div class="totals" aria-live="polite"></div>`,
-      formButtons(existing ? 'Save changes' : isQuote ? 'Save quotation' : 'Save invoice'),
+      <div class="form-grid">
+        <label class="field"><span>Discount type</span><select name="discountType"><option value="percent">Percentage (%)</option><option value="amount"${doc.discountType === 'amount' ? ' selected' : ''}>Fixed amount</option></select></label>
+        <label class="field"><span>Discount (before tax)</span><input type="number" name="discount" inputmode="decimal" min="0" step="0.01" value="${esc(doc.discount || 0)}"></label>
+      </div>
+      <div class="totals" aria-live="polite"></div>
+      ${isQuote ? `<label class="field"><span>Payment terms</span><textarea name="paymentTerms" rows="2" placeholder="e.g. 50% deposit, balance on completion">${esc(doc.paymentTerms)}</textarea></label>` : ''}
+      <label class="field"><span>${isQuote ? 'Additional notes and conditions' : 'Payment terms and notes'}</span><textarea name="notes" rows="3">${esc(doc.notes)}</textarea></label>
+      ${templatePicker(styleOf(doc))}`,
+      `${button('Cancel', 'close-modal')}${button('Preview', 'preview-draft', { ic: 'eye' })}<button class="btn primary" type="submit">${existing ? 'Save changes' : isQuote ? 'Save quotation' : 'Save invoice'}</button>`,
       (form) => {
-        const data = { ...readDoc(form), customerId: val(form, 'customerId'), date: val(form, 'date'), [endKey]: val(form, 'end'), status: val(form, 'status') };
+        const data = draft(form);
         const error = !data.items.length ? 'Add at least one line item.'
           : data.items.some((i) => !i.desc) ? 'Every line needs a description.'
+          : data.discountType === 'percent' && data.discount > 100 ? 'A percentage discount cannot be more than 100.'
+          : data.discountType === 'amount' && data.discount > totals(data).subtotal ? 'The discount cannot be more than the subtotal.'
           : data[endKey] < data.date ? `${isQuote ? 'Valid until' : 'Due date'} cannot be before the date.` : '';
         if (error) { $('.form-error', form).textContent = error; return; }
-        data.notes = val(form, 'notes');
         if (existing) Object.assign(existing, data);
         else list.unshift({ id: uid(), number: isQuote ? nextNumber(list, 'QT-', 1000) : nextNumber(list, 'INV-', 2000), ...data });
         state.notificationsRead = false;
@@ -776,6 +819,18 @@
     const form = $('form', modal);
     fillCatalogue(form);
     updateTotals(form);
+
+    // The same values feed both Save and Preview
+    function draft(f) {
+      return {
+        ...readDoc(f), customerId: val(f, 'customerId'), date: val(f, 'date'), [endKey]: val(f, 'end'), status: val(f, 'status'),
+        notes: val(f, 'notes'), ...(isQuote ? { paymentTerms: val(f, 'paymentTerms') } : {})
+      };
+    }
+    previewDraft = () => {
+      const number = existing?.number || nextNumber(list, isQuote ? 'QT-' : 'INV-', isQuote ? 1000 : 2000);
+      showPreview(documentData(kind, { ...draft(form), number }));
+    };
   }
 
   function fillCatalogue(form) {
@@ -805,6 +860,7 @@
         <div>${badge(status)}${billed ? ` <span class="small muted">Invoiced as ${esc(billed.number)}</span>` : ''}</div>
         <div class="actions">
           ${button('Download PDF', `pdf-${kind}`, { id, ic: 'download', primary: true })}
+          ${button('Preview', `preview-${kind}`, { id, ic: 'eye' })}
           ${button('Print', `print-${kind}`, { id, ic: 'print' })}
         </div>
       </div>
@@ -817,11 +873,14 @@
       </div>
       <ul class="feed">${doc.items.map((i) => `<li><div style="flex:1"><strong>${esc(i.desc)}</strong><div class="small muted">${esc(i.qty)} × ${esc(money(i.price, doc.currency))}</div></div><span class="num">${esc(money(round(i.qty * i.price), doc.currency))}</span></li>`).join('')}</ul>
       <div class="totals">${totalsHtml(doc)}</div>
-      ${doc.notes ? `<p class="small muted notes">${esc(doc.notes)}</p>` : ''}`, actions);
+      ${doc.paymentTerms ? `<div class="small"><strong>Payment terms</strong><p class="muted notes">${esc(doc.paymentTerms)}</p></div>` : ''}
+      ${doc.notes ? `<div class="small"><strong>${isQuote ? 'Notes and conditions' : 'Payment terms and notes'}</strong><p class="muted notes">${esc(doc.notes)}</p></div>` : ''}
+      <p class="small muted">Template: ${TEMPLATES[styleOf(doc).template]} <span class="swatch" style="background:${styleOf(doc).accent}"></span></p>`, actions);
     loadPdfLibrary().catch(() => {}); // warm up so the download starts quickly
   }
 
   /* ================= PDF and print ================= */
+  let previewDraft = () => {};
   const PDF_LIB = {
     src: 'https://cdn.jsdelivr.net/npm/jspdf@4.2.1/dist/jspdf.umd.min.js',
     integrity: 'sha384-qovJwSBbRDPP5cEjCp8S0UP66wrvnjaa60XMOGzTNanrThcrGfXfnZkvgY8N1KT3'
@@ -844,9 +903,10 @@
   }
 
   // Everything a PDF or printout needs, taken only from saved records
-  function documentData(kind, id) {
+  const savedDoc = (kind, id) => byId(kind === 'quote' ? state.quotes : state.invoices, id);
+
+  function documentData(kind, doc) {
     const isQuote = kind === 'quote';
-    const doc = byId(isQuote ? state.quotes : state.invoices, id);
     if (!doc) return null;
     const s = state.settings;
     const c = customer(doc.customerId);
@@ -866,7 +926,11 @@
         [isQuote ? 'Valid until' : 'Due date', fmtDate(isQuote ? doc.validUntil : doc.dueDate)],
         ['Currency', doc.currency]
       ],
-      notesTitle: isQuote ? 'Notes and terms' : 'Payment terms and notes',
+      ...styleOf(doc),
+      sections: [
+        ['Payment terms', doc.paymentTerms],
+        [isQuote ? 'Notes and conditions' : 'Payment terms and notes', doc.notes]
+      ].filter(([, body]) => body),
       totals: totals(doc),
       fileName: `${isQuote ? 'Quotation' : 'Invoice'}-${doc.number}.pdf`
     };
@@ -875,88 +939,200 @@
   // The built-in PDF fonts cover Western European characters only
   const PDF_SAFE = /^[\u0009\u000a\u000d\u0020-\u007e\u00a0-\u00ff\u20ac\u201a\u201e\u2026\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u2122]*$/;
 
-  function buildPdf(jsPDF, d) {
-    const pdf = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
+  const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const luminance = (c) => c.map((v) => { const x = v / 255; return x <= .03928 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4; })
+    .reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
+  // Keep text readable whatever brand colour is chosen
+  function palette(hex) {
+    const accent = rgb(hex);
+    let ink = accent;
+    while (1.05 / (luminance(ink) + .05) < 4.5) ink = ink.map((v) => Math.round(v * .85));
+    return { accent, ink, onAccent: luminance(accent) > .2 ? [16, 27, 53] : [255, 255, 255] };
+  }
+
+  // Draws to the PDF and, at the same time, to SVG pages so the preview matches the download
+  function recordingSurface(pdf) {
+    const pages = [[]];
+    let page = 0, font = 'helvetica', weight = 'normal', size = 10, colour = '#000', fill = '#000', stroke = '#000', line = .2;
+    const MM = 0.352778;
+    const css = (c) => `rgb(${c.join(',')})`;
+    const add = (svg) => pages[page].push(svg);
+    const hooks = {
+      setFont: (f, w) => { font = f; weight = w; },
+      setFontSize: (v) => { size = v; },
+      setTextColor: (...c) => { colour = css(c); },
+      setFillColor: (...c) => { fill = css(c); },
+      setDrawColor: (...c) => { stroke = css(c); },
+      setLineWidth: (v) => { line = v; },
+      rect: (x, y, w, h) => add(`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}"/>`),
+      roundedRect: (x, y, w, h, r) => add(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="${fill}"/>`),
+      triangle: (a, b, c, d, e, f) => add(`<polygon points="${a},${b} ${c},${d} ${e},${f}" fill="${fill}"/>`),
+      line: (a, b, c, d) => add(`<line x1="${a}" y1="${b}" x2="${c}" y2="${d}" stroke="${stroke}" stroke-width="${line}"/>`),
+      addImage: (data, type, x, y, w, h) => add(`<image href="${data}" x="${x}" y="${y}" width="${w}" height="${h}"/>`),
+      addPage: () => { pages.push([]); page = pages.length - 1; },
+      setPage: (n) => { page = n - 1; },
+      text: (str, x, y, options = {}) => [].concat(str).forEach((row, i) => {
+        const width = pdf.getTextWidth(row);
+        const left = options.align === 'right' ? x - width : options.align === 'center' ? x - width / 2 : x;
+        add(`<text x="${left}" y="${y + i * size * MM * 1.15}" font-family="${font === 'times' ? "'Times New Roman', Times, serif" : 'Helvetica, Arial, sans-serif'}" font-size="${size * MM}" font-weight="${weight}" fill="${colour}" textLength="${width}" lengthAdjust="spacingAndGlyphs" xml:space="preserve">${esc(row)}</text>`);
+      })
+    };
+    const surface = new Proxy(pdf, {
+      get(target, key) {
+        if (typeof target[key] !== 'function') return target[key];
+        return (...args) => {
+          const result = target[key](...args);
+          hooks[key]?.(...args);
+          return result === target ? surface : result;
+        };
+      }
+    });
+    return { surface, pages };
+  }
+
+  function buildPdf(jsPDF, d, { record = false } = {}) {
+    const raw = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
+    const recorder = record ? recordingSurface(raw) : null;
+    const pdf = recorder ? recorder.surface : raw;
     const W = 210, L = 16, R = W - 16, BOTTOM = 276;
-    const NAVY = [16, 27, 53], BLUE = [25, 111, 181], SKY = [55, 177, 230], GREY = [91, 102, 128], LINE = [227, 232, 240];
+    const NAVY = [16, 27, 53], SKY = [55, 177, 230], GREY = [91, 102, 128], LINE = [227, 232, 240], WHITE = [255, 255, 255];
+    const { accent, ink, onAccent } = palette(d.accent);
+    const exec = d.template === 'executive', corp = d.template === 'corporate';
+    const font = exec ? 'times' : 'helvetica';
     // A symbol the font cannot draw (for example the naira sign) is replaced by the currency code
     const symbol = PDF_SAFE.test(d.cur.symbol) ? d.cur.symbol : d.doc.currency;
     const cash = (n) => `${symbol} ${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     let y = 0;
 
+    const setType = (size, bold) => pdf.setFont(font, bold ? 'bold' : 'normal').setFontSize(size);
     const text = (str, x, yy, { size = 9.5, bold = false, color = NAVY, align = 'left' } = {}) => {
-      pdf.setFont('helvetica', bold ? 'bold' : 'normal').setFontSize(size).setTextColor(...color);
+      setType(size, bold).setTextColor(...color);
       pdf.text(str, x, yy, { align });
     };
     const wrap = (str, width, size = 9.5, bold = false) => {
-      pdf.setFont('helvetica', bold ? 'bold' : 'normal').setFontSize(size);
+      setType(size, bold);
       return pdf.splitTextToSize(String(str), width);
     };
     // Shrink a figure rather than let it run into its neighbour
     const fit = (str, x, yy, width, opts) => {
       let size = opts.size || 9.5;
-      pdf.setFont('helvetica', opts.bold ? 'bold' : 'normal').setFontSize(size);
+      setType(size, opts.bold);
       while (size > 5.5 && pdf.getTextWidth(str) > width) pdf.setFontSize(size -= .5);
-      text(str, x, yy, { ...opts, size, align: 'right' });
+      text(str, x, yy, { align: 'right', ...opts, size });
     };
-    const rule = (yy, color = LINE, width = .3) => pdf.setDrawColor(...color).setLineWidth(width).line(L, yy, R, yy);
+    const rule = (yy, color = LINE, width = .3, from = L, to = R) => pdf.setDrawColor(...color).setLineWidth(width).line(from, yy, to, yy);
+    const logoSize = d.logo && (() => {
+      // Fit inside a 55 x 22 mm box without stretching
+      const scale = Math.min(55 / d.logo.width, 22 / d.logo.height);
+      return { w: d.logo.width * scale, h: d.logo.height * scale };
+    })();
+    const drawLogo = (x, yy) => {
+      try { pdf.addImage(d.logo.data, d.logo.data.startsWith('data:image/png') ? 'PNG' : 'JPEG', x, yy, logoSize.w, logoSize.h, 'logo', 'FAST'); }
+      catch (error) { console.warn('Logo left out of PDF', error); }
+    };
+    const stampColour = d.stamp === 'PAID' ? [15, 122, 82] : [180, 35, 53];
+
+    /* ----- Headers, one per template ----- */
+    const headers = {
+      modern() {
+        pdf.setFillColor(...accent).rect(0, 0, W, 3, 'F');
+        y = 18;
+        if (logoSize) { drawLogo(L, 9); y = 9 + logoSize.h + 8; }
+        const business = wrap(d.s.business, 104, 16, true);
+        text(business, L, y, { size: 16, bold: true });
+        y += business.length * 6.5;
+        d.from.forEach((row) => {
+          const rows = wrap(row, 104, 9);
+          text(rows, L, y, { size: 9, color: GREY });
+          y += rows.length * 4.4;
+        });
+        text(d.title, R, 19, { size: 22, bold: true, color: ink, align: 'right' });
+        let my = 28;
+        d.meta.forEach(([label, value]) => {
+          text(label, 157, my, { size: 9, color: GREY, align: 'right' });
+          fit(value, R, my, R - 160, { size: 9, bold: true });
+          my += 5.2;
+        });
+        if (d.stamp) text(d.stamp, R, my + 2, { size: 11, bold: true, color: stampColour, align: 'right' });
+        y = Math.max(y, my + 4) + 4;
+        rule(y);
+      },
+      executive() {
+        y = 16;
+        if (logoSize) { drawLogo((W - logoSize.w) / 2, 10); y = 10 + logoSize.h + 9; }
+        const business = wrap(d.s.business, 170, 20, true);
+        text(business, W / 2, y, { size: 20, bold: true, align: 'center' });
+        y += business.length * 8;
+        const contact = wrap(d.from.join('  ·  '), 170, 9.5);
+        text(contact, W / 2, y - 1, { color: GREY, align: 'center' });
+        y += contact.length * 4.4 + 2;
+        rule(y, accent, .8);
+        rule(y + 1.4, accent, .2);
+        y += 11;
+        text(d.title, W / 2, y, { size: 17, bold: true, color: ink, align: 'center' });
+        y += 9;
+        const column = (R - L) / d.meta.length;
+        d.meta.forEach(([label, value], i) => {
+          const x = L + column * (i + .5);
+          text(label.toUpperCase(), x, y, { size: 7.5, color: GREY, align: 'center' });
+          fit(value, x, y + 5, column - 3, { size: 10.5, bold: true, align: 'center' });
+        });
+        y += 10;
+        if (d.stamp) { text(d.stamp, W / 2, y + 2, { size: 11, bold: true, color: stampColour, align: 'center' }); y += 6; }
+        rule(y);
+      },
+      corporate() {
+        const business = wrap(d.s.business, 104, 17, true);
+        const from = d.from.flatMap((row) => wrap(row, 104, 9));
+        const top = logoSize ? logoSize.h + 24 : 17;
+        const height = Math.max(top + business.length * 7 + from.length * 4.4 + 3, 52);
+        pdf.setFillColor(...accent).rect(0, 0, W, height, 'F');
+        if (logoSize) {
+          pdf.setFillColor(...WHITE).roundedRect(L, 8, logoSize.w + 6, logoSize.h + 6, 2, 2, 'F');
+          drawLogo(L + 3, 11);
+        }
+        text(business, L, top, { size: 17, bold: true, color: onAccent });
+        from.forEach((row, i) => text(row, L, top + business.length * 7 + i * 4.4, { size: 9, color: onAccent }));
+        text(d.title, R, 19, { size: 23, bold: true, color: onAccent, align: 'right' });
+        d.meta.forEach(([label, value], i) => {
+          text(label, 157, 29 + i * 5.2, { size: 9, color: onAccent, align: 'right' });
+          fit(value, R, 29 + i * 5.2, R - 160, { size: 9, bold: true, color: onAccent });
+        });
+        y = height;
+        if (d.stamp) { y += 8; text(d.stamp, R, y, { size: 12, bold: true, color: stampColour, align: 'right' }); y -= 8; }
+      }
+    };
 
     const tableHead = () => {
-      pdf.setFillColor(...NAVY).rect(L, y, R - L, 8, 'F');
-      const o = { size: 8.5, bold: true, color: [255, 255, 255] };
+      if (!exec) pdf.setFillColor(...(corp ? accent : NAVY)).rect(L, y, R - L, 8, 'F');
+      const o = { size: exec ? 9.5 : 8.5, bold: true, color: exec ? NAVY : corp ? onAccent : WHITE };
       text('Description', L + 3, y + 5.3, o);
       text('Qty', 114, y + 5.3, { ...o, align: 'right' });
       text(`Unit price (${d.doc.currency})`, 153, y + 5.3, { ...o, align: 'right' });
       text(`Amount (${d.doc.currency})`, R - 3, y + 5.3, { ...o, align: 'right' });
       y += 8;
+      if (exec) rule(y, accent, .6);
     };
     const newPage = () => {
       pdf.addPage();
+      pdf.setFillColor(...accent).rect(0, 0, W, 3, 'F');
       text(`${d.title} ${d.doc.number} (continued)`, L, 16, { size: 9, color: GREY });
       y = 22;
     };
     const room = (height) => { if (y + height > BOTTOM) newPage(); };
+    const label = (str, yy) => text(str.toUpperCase(), L, yy, { size: 8, bold: true, color: ink });
 
-    // Header
-    pdf.setFillColor(...SKY).rect(0, 0, W, 3, 'F');
-    const business = wrap(d.s.business, 104, 16, true);
-    y = 18;
-    if (d.logo) {
-      // Fit inside a 55 x 24 mm box without stretching
-      const scale = Math.min(55 / d.logo.width, 24 / d.logo.height);
-      const w = d.logo.width * scale, h = d.logo.height * scale;
-      try {
-        pdf.addImage(d.logo.data, d.logo.data.startsWith('data:image/png') ? 'PNG' : 'JPEG', L, 9, w, h, 'logo', 'FAST');
-        y = 9 + h + 8;
-      } catch (error) { console.warn('Logo left out of PDF', error); }
-    }
-    text(business, L, y, { size: 16, bold: true });
-    y += business.length * 6.5;
-    d.from.forEach((line) => {
-      const rows = wrap(line, 104, 9);
-      text(rows, L, y, { size: 9, color: GREY });
-      y += rows.length * 4.4;
-    });
-    text(d.title, R, 19, { size: 22, bold: true, color: BLUE, align: 'right' });
-    let my = 28;
-    d.meta.forEach(([label, value]) => {
-      text(label, 157, my, { size: 9, color: GREY, align: 'right' });
-      fit(value, R, my, R - 160, { size: 9, bold: true });
-      my += 5.2;
-    });
-    if (d.stamp) text(d.stamp, R, my + 2, { size: 11, bold: true, color: d.stamp === 'PAID' ? [15, 122, 82] : [180, 35, 53], align: 'right' });
-    y = Math.max(y, my + 4) + 4;
-    rule(y);
+    headers[d.template]();
 
     // Customer
     y += 8;
-    text(d.title === 'INVOICE' ? 'BILL TO' : 'PREPARED FOR', L, y, { size: 8, bold: true, color: BLUE });
+    label(d.title === 'INVOICE' ? 'Bill to' : 'Prepared for', y);
     y += 6;
     const name = wrap(d.c.company || d.c.name, 120, 12, true);
     text(name, L, y, { size: 12, bold: true });
     y += name.length * 5.2;
-    d.to.forEach((line) => {
-      const rows = wrap(line, 120, 9);
+    d.to.forEach((row) => {
+      const rows = wrap(row, 120, 9);
       text(rows, L, y, { size: 9, color: GREY });
       y += rows.length * 4.4;
     });
@@ -976,33 +1152,40 @@
       rule(y);
     });
 
-    // Totals
-    room(30);
+    // Totals, kept together on one page
+    const summary = [['Subtotal', cash(d.totals.subtotal)]];
+    if (d.totals.discount) summary.push([discountLabel(d.doc), `-${cash(d.totals.discount)}`]);
+    summary.push([`Tax (${d.doc.taxRate || 0}%)`, cash(d.totals.tax)]);
+    room(summary.length * 6 + 30);
     y += 7;
-    [['Subtotal', d.totals.subtotal], [`Tax (${d.doc.taxRate || 0}%)`, d.totals.tax]].forEach(([label, value]) => {
-      text(label, 140, y, { color: GREY, align: 'right' });
-      fit(cash(value), R - 3, y, 50, {});
+    summary.forEach(([name_, value]) => {
+      text(name_, 140, y, { color: GREY, align: 'right' });
+      fit(value, R - 3, y, 50, {});
       y += 6;
     });
-    pdf.setFillColor(238, 242, 248).rect(104, y - 2, R - 104, 11, 'F');
-    text(`Total (${d.doc.currency})`, 108, y + 5, { size: 11, bold: true });
-    fit(cash(d.totals.total), R - 3, y + 5, 52, { size: 13, bold: true });
+    if (exec) { rule(y - 2, accent, .6, 104); rule(y + 9, accent, .6, 104); }
+    else pdf.setFillColor(...(corp ? accent : [238, 242, 248])).rect(104, y - 2, R - 104, 11, 'F');
+    const totalColour = corp ? onAccent : NAVY;
+    text(`Total (${d.doc.currency})`, 108, y + 5, { size: 11, bold: true, color: totalColour });
+    fit(cash(d.totals.total), R - 3, y + 5, 52, { size: 13, bold: true, color: totalColour });
     y += 18;
     room(6);
     text(`All amounts are in ${d.cur.name} (${d.doc.currency}).`, L, y, { size: 8.5, color: GREY });
     y += 9;
 
-    // Notes and payment terms
-    if (d.doc.notes) {
-      room(14);
-      text(d.notesTitle.toUpperCase(), L, y, { size: 8, bold: true, color: BLUE });
+    // Payment terms, notes and conditions flow onto new pages as needed
+    d.sections.forEach(([title, body]) => {
+      const rows = wrap(body, R - L, 9);
+      room(rows.length > 1 ? 16 : 11);
+      label(title, y);
       y += 5.5;
-      wrap(d.doc.notes, R - L, 9).forEach((row) => {
-        room(5);
+      rows.forEach((row) => {
+        if (y + 5 > BOTTOM) newPage();
         text(row, L, y, { size: 9 });
         y += 4.6;
       });
-    }
+      y += 4;
+    });
 
     const pages = pdf.getNumberOfPages();
     for (let n = 1; n <= pages; n++) {
@@ -1013,15 +1196,37 @@
       text('Created with QuotePilot AI', L + 6.5, 289, { size: 8, color: GREY });
       text(`${d.doc.number} · Page ${n} of ${pages}`, R, 289, { size: 8, color: GREY, align: 'right' });
     }
-    pdf.setProperties({ title: `${d.title} ${d.doc.number}`, author: d.s.business, creator: 'QuotePilot AI' });
-    return pdf;
+    raw.setProperties({ title: `${d.title} ${d.doc.number}`, author: d.s.business, creator: 'QuotePilot AI' });
+    if (recorder) return recorder.pages;
+    return raw;
+  }
+
+  const printedText = (d) => [d.s.business, ...d.from, d.c.company, d.c.name, ...d.to, ...d.doc.items.map((i) => i.desc), ...d.sections.flat(), d.doc.currency, d.cur.name].join('\n');
+
+  async function showPreview(d) {
+    if (!d) return;
+    const dialog = $('#preview');
+    dialog.innerHTML = `
+      <div class="modal-head"><h2>${TEMPLATES[d.template]} preview</h2><button type="button" class="icon-btn" data-action="close-preview" aria-label="Close preview">${icon('close')}</button></div>
+      <div class="preview-pages"><div class="boot"><span class="spinner"></span> Preparing preview…</div></div>`;
+    if (!dialog.open) dialog.showModal();
+    const holder = $('.preview-pages', dialog);
+    try {
+      const { jsPDF } = await loadPdfLibrary();
+      const pages = buildPdf(jsPDF, d, { record: true });
+      holder.innerHTML = (PDF_SAFE.test(printedText(d)) ? '' : '<p class="small notice">Some characters cannot go in the downloaded PDF. Use Print for this document.</p>') +
+        pages.map((parts, i) => `<svg viewBox="0 0 210 297" role="img" aria-label="Page ${i + 1} of ${pages.length}">${parts.join('')}</svg>`).join('');
+      dialog.scrollTop = 0;
+    } catch (error) {
+      console.warn(error);
+      holder.innerHTML = '<p class="boot">Preview is unavailable. Check your connection and try again.</p>';
+    }
   }
 
   async function downloadPdf(kind, id, btn) {
-    const d = documentData(kind, id);
+    const d = documentData(kind, savedDoc(kind, id));
     if (!d || btn.disabled) return;
-    const printed = [d.s.business, ...d.from, d.c.company, d.c.name, ...d.to, ...d.doc.items.map((i) => i.desc), d.doc.notes, d.doc.currency, d.cur.name].join('\n');
-    if (!PDF_SAFE.test(printed)) {
+    if (!PDF_SAFE.test(printedText(d))) {
       toast('Some characters cannot go in the PDF. Use Print, then “Save as PDF”.');
       return;
     }
@@ -1042,11 +1247,17 @@
   }
 
   function printDocument(kind, id) {
-    const d = documentData(kind, id);
+    const d = documentData(kind, savedDoc(kind, id));
     if (!d) return;
     const cash = (n) => esc(money(n, d.doc.currency));
     const lines = (list) => list.map((l) => `<div>${esc(l)}</div>`).join('');
-    $('#print-area').innerHTML = `
+    const area = $('#print-area');
+    const { ink, onAccent } = palette(d.accent);
+    area.className = `tpl-${d.template}`;
+    area.style.setProperty('--accent', d.accent);
+    area.style.setProperty('--ink', `rgb(${ink.join(',')})`);
+    area.style.setProperty('--on-accent', `rgb(${onAccent.join(',')})`);
+    area.innerHTML = `
       <header>
         <div>${d.logo ? `<img class="p-logo" src="${d.logo.data}" alt="">` : ''}<h1>${esc(d.s.business)}</h1>${lines(d.from)}</div>
         <div class="p-meta"><h2>${d.title}</h2>${d.meta.map(([k, v]) => `<div><span>${k}</span> <strong>${esc(v)}</strong></div>`).join('')}${d.stamp ? `<div class="p-stamp ${d.stamp.toLowerCase()}">${d.stamp}</div>` : ''}</div>
@@ -1056,11 +1267,12 @@
         <tbody>${d.doc.items.map((i) => `<tr><td>${esc(i.desc)}</td><td>${esc(i.qty)}</td><td>${cash(i.price)}</td><td>${cash(round(i.qty * i.price))}</td></tr>`).join('')}</tbody></table>
       <div class="p-totals">
         <div><span>Subtotal</span><span>${cash(d.totals.subtotal)}</span></div>
+        ${d.totals.discount ? `<div><span>${esc(discountLabel(d.doc))}</span><span>-${cash(d.totals.discount)}</span></div>` : ''}
         <div><span>Tax (${esc(d.doc.taxRate || 0)}%)</span><span>${cash(d.totals.tax)}</span></div>
         <div class="p-grand"><span>Total (${esc(d.doc.currency)})</span><span>${cash(d.totals.total)}</span></div>
       </div>
       <p>All amounts are in ${esc(d.cur.name)} (${esc(d.doc.currency)}).</p>
-      ${d.doc.notes ? `<section><h3>${d.notesTitle}</h3><p class="p-notes">${esc(d.doc.notes)}</p></section>` : ''}
+      ${d.sections.map(([title, body]) => `<section><h3>${title}</h3><p class="p-notes">${esc(body)}</p></section>`).join('')}
       <footer>Created with QuotePilot AI</footer>`;
     // Browsers use the page title as the suggested "Save as PDF" file name
     const title = document.title;
@@ -1155,6 +1367,10 @@
       refreshLogoPanel();
       toast('Logo removed');
     },
+    'preview-quote': (el) => showPreview(documentData('quote', savedDoc('quote', el.dataset.id))),
+    'preview-invoice': (el) => showPreview(documentData('invoice', savedDoc('invoice', el.dataset.id))),
+    'preview-draft': () => previewDraft(),
+    'close-preview': () => $('#preview').close(),
     'pdf-quote': (el) => downloadPdf('quote', el.dataset.id, el),
     'pdf-invoice': (el) => downloadPdf('invoice', el.dataset.id, el),
     'print-quote': (el) => printDocument('quote', el.dataset.id),
@@ -1171,7 +1387,8 @@
       const inv = {
         id: uid(), number: nextNumber(state.invoices, 'INV-', 2000), quoteId: q.id, customerId: q.customerId,
         date: today(), dueDate: addDays(14), status: 'unpaid', currency: q.currency, taxRate: q.taxRate,
-        items: q.items.map((i) => ({ ...i })), notes: state.settings.invoiceTerms || ''
+        items: q.items.map((i) => ({ ...i })), notes: state.settings.invoiceTerms || q.paymentTerms || '',
+        ...styleOf(q), discountType: q.discountType || 'percent', discount: q.discount || 0
       };
       state.invoices.unshift(inv);
       closeModal();
@@ -1254,6 +1471,7 @@
 
   document.addEventListener('input', (e) => {
     const t = e.target;
+    if (t.name === 'accent') t.closest('form').querySelector('.tpl-grid').style.setProperty('--accent', t.value);
     if (t === searchInput) runSearch();
     else if (t.id === 'list-filter') {
       ui.filterText = t.value;
@@ -1347,6 +1565,7 @@
     ui.filterText = '';
     setNav(false);
     closePopovers();
+    if ($('#preview').open) $('#preview').close();
     if (modal.open) closeModal();
     render();
     window.scrollTo(0, 0);
