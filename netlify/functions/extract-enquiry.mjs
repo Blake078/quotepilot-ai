@@ -14,18 +14,26 @@ const LIMIT_MESSAGES = {
   total: 'The preview’s AI test allowance is used up. You can still create quotations manually.'
 };
 
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const optionalText = (v) => v === undefined || typeof v === 'string';
+const validProduct = (p) => isObject(p) && typeof p.id === 'string' && typeof p.name === 'string' && optionalText(p.unit) && optionalText(p.type);
+
+// Returns { error } for anything malformed, so bad input never reaches the limits or the AI
 async function readInput(req) {
-  if (!req.headers.get('content-type')?.includes('application/json')) return null;
+  const badEnquiry = { error: `Enter an enquiry of 10 to ${MAX.enquiry} characters.` };
+  if (!req.headers.get('content-type')?.includes('application/json')) return badEnquiry;
   const raw = await req.text();
-  if (raw.length > 30000) return null;
+  if (raw.length > 30000) return { error: 'The request is too large.' };
   let body;
-  try { body = JSON.parse(raw); } catch { return null; }
+  try { body = JSON.parse(raw); } catch { return badEnquiry; }
   const enquiry = typeof body?.enquiry === 'string' ? body.enquiry.trim() : '';
-  if (enquiry.length < 10 || enquiry.length > MAX.enquiry || !Array.isArray(body.catalogue)) return null;
+  if (enquiry.length < 10 || enquiry.length > MAX.enquiry) return badEnquiry;
+  if (!Array.isArray(body.catalogue) || !body.catalogue.every(validProduct)) {
+    return { error: 'Your product catalogue could not be read. Check your products, or create the quotation manually.' };
+  }
   // Only these four fields are ever forwarded: no prices, no customer records
   const catalogue = body.catalogue.slice(0, MAX.catalogue)
-    .filter((p) => p && typeof p.id === 'string' && typeof p.name === 'string')
-    .map((p) => ({ id: p.id.slice(0, 40), name: p.name.slice(0, 100), unit: String(p.unit || '').slice(0, 20), type: String(p.type || '').slice(0, 20) }));
+    .map((p) => ({ id: p.id.slice(0, 40), name: p.name.slice(0, 100), unit: (p.unit || '').slice(0, 20), type: (p.type || '').slice(0, 20) }));
   return { enquiry, catalogue };
 }
 
@@ -40,7 +48,7 @@ export function createHandler({
     if (origin && origin !== new URL(req.url).origin) return fail(403, 'origin', 'Request not allowed.');
 
     const input = await readInput(req);
-    if (!input) return fail(400, 'input', `Enter an enquiry of 10 to ${MAX.enquiry} characters.`);
+    if (input.error) return fail(400, 'input', input.error);
 
     // Check availability before claiming a slot, so an outage does not use anyone's allowance
     if (env.AI_DISABLED === 'true' || !env.ANTHROPIC_API_KEY) {

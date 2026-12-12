@@ -62,31 +62,121 @@ const normal = (v) => v.toLowerCase().replace(/\s+/g, ' ').trim();
 
 const UNITS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
 const TENS = ['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+const SCALES = { hundred: 100, thousand: 1000, million: 1000000, dozen: 12 };
+const VAGUE = ['few', 'couple', 'several', 'some', 'many', 'of'];
+const MONEY = ['$', '€', '£', 'r', 'usd', 'zar', 'zig', 'dollars', 'rand'];
 
-// Is this number really written in the quoted words? (15 must not satisfy 5, nor "24-port" satisfy 24.)
-export function quoteSupports(quote, quantity) {
-  const q = normal(quote);
-  const digits = [...q.matchAll(/(?<![a-wyz0-9.,-])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![0-9])|(?<![a-wyz0-9.,-])\d+(?:\.\d+)?(?![0-9]|-[a-z]|[a-wyz]|[.,]\d)/g)]
-    .map((m) => Number(m[0].replace(/,/g, '')));
-  if (/\bdozen\b/.test(q)) {
-    const before = q.match(/(\S+) dozen/)?.[1];
-    const count = !before || before === 'a' ? 1 : /^\d+$/.test(before) ? Number(before) : UNITS.indexOf(before);
-    return count > 0 && quantity === count * 12;
+const wordValue = (w) => (UNITS.includes(w) ? UNITS.indexOf(w) : TENS.includes(w) ? (TENS.indexOf(w) + 2) * 10 : null);
+
+const tokenise = (source) => [...source.matchAll(/\d+(?:[.,]\d+)*|[a-z]+|[^\sa-z0-9]/g)]
+  .map((m) => ({ t: m[0], start: m.index, end: m.index + m[0].length }));
+
+// Finds every complete number in the message. value is null when it cannot safely be a quantity.
+function numbersIn(source) {
+  const tok = tokenise(source);
+  const at = (i) => tok[i]?.t ?? '';
+  const joined = (i, j) => tok[i] && tok[j] && tok[i].end === tok[j].start;
+  const isDigits = (t) => /^\d/.test(t);
+  const found = [];
+
+  for (let i = 0; i < tok.length; i++) {
+    const first = i;
+    let total = 0;
+    let current = 0;
+    let bad = false;
+    let last = null; // 'unit', 'ten' or 'scale'
+
+    if (isDigits(at(i))) {
+      let text = at(i);
+      // "10 000" is one number
+      while (/^\d{1,3}( \d{3})*$/.test(text) && /^\d{3}$/.test(at(i + 1)) && tok[i + 1].start === tok[i].end + 1) text += ` ${at(++i)}`;
+      // accepted: 12, 2.5, 1,500, 10 000. Anything else (such as "1,5") is ambiguous
+      if (/^\d+(\.\d+)?$|^\d{1,3}(,\d{3})+(\.\d+)?$|^\d{1,3}( \d{3})+$/.test(text)) current = Number(text.replace(/[ ,]/g, ''));
+      else bad = true;
+      last = 'unit';
+    } else if (!(wordValue(at(i)) !== null || at(i) in SCALES || (['a', 'an'].includes(at(i)) && at(i + 1) in SCALES))) {
+      continue;
+    } else {
+      i--; // let the loop below read this word
+    }
+
+    while (i + 1 < tok.length) {
+      let next = i + 1;
+      const hyphen = at(next) === '-' && last === 'ten' && wordValue(at(next + 1)) !== null;
+      const and = at(next) === 'and' && last === 'scale' && wordValue(at(next + 1)) !== null;
+      if (hyphen || and) next++;
+      const word = at(next);
+      const value = wordValue(word);
+      if (word in SCALES) {
+        if (word === 'hundred') current = (current || 1) * 100;
+        else if (word === 'dozen') { current = (total + current || 1) * 12; total = 0; }
+        else { total += (current || 1) * SCALES[word]; current = 0; }
+        last = 'scale';
+      } else if (value !== null && !isDigits(at(first))) {
+        // "twenty five" is fine, "two three" is not one number
+        if (last === 'unit' || (last === 'ten' && (value === 0 || value > 9))) bad = true;
+        current += value;
+        last = value >= 20 ? 'ten' : 'unit';
+      } else if (['a', 'an'].includes(word) && next === first && at(next + 1) in SCALES) {
+        last = null;
+      } else break;
+      i = next;
+    }
+
+    const before = at(first - 1);
+    const after = at(i + 1);
+    let value = total + current;
+
+    if (VAGUE.includes(before) && at(first) in SCALES) bad = true; // "a few thousand"
+    if (['a', 'an'].includes(at(first)) && VAGUE.includes(before)) bad = true;
+    if (['a', 'an'].includes(before) && isDigits(at(first))) bad = true; // "a 24 port switch"
+    if (before === 'half' || (after === 'and' && at(i + 3) === 'half')) bad = true;
+    if (MONEY.includes(before) || MONEY.includes(after)) bad = true; // a price, not a quantity
+    if (isDigits(at(first))) {
+      // "500gb", "a4", "24-port" describe the item. "5x" is a quantity.
+      if (/^[a-z]+$/.test(after) && after !== 'x' && joined(i, i + 1)) bad = true;
+      if (/^[a-z]+$/.test(before) && before !== 'x' && joined(first - 1, first)) bad = true;
+      if (after === '-' && joined(i, i + 1) && /^[a-z]/.test(at(i + 2))) bad = true;
+    }
+    found.push({ first, last: i, start: tok[first].start, end: tok[i].end, value: bad ? null : value });
   }
-  if (digits.includes(quantity)) return true;
-  const words = q.split(/[^a-z]+/);
-  for (let i = 0; i < words.length; i++) {
-    const ten = TENS.indexOf(words[i]);
-    if (ten >= 0) {
-      const unit = UNITS.indexOf(words[i + 1]);
-      const value = (ten + 2) * 10 + (unit > 0 && unit < 10 ? unit : 0);
-      if (value === quantity) return true;
-      if (unit > 0 && unit < 10) i++;
-    } else if (UNITS.indexOf(words[i]) === quantity && quantity > 0) {
-      return true;
+
+  // Ranges and fractions ("2-3", "two or three", "between 2 and 4", "12/12") are not a quantity
+  for (let n = 1; n < found.length; n++) {
+    const a = found[n - 1];
+    const b = found[n];
+    const link = tok.slice(a.last + 1, b.first).map((x) => x.t).join(' ');
+    if (['-', '–', '—', 'to', 'or', '/', ':'].includes(link) || (link === 'and' && at(a.first - 1) === 'between')) {
+      a.value = null;
+      b.value = null;
     }
   }
-  return quantity === 1 && /\b(a|an|single)\b/.test(q) && !/\b(a few|a couple|a number|a lot|a bit|a set of|a pair)\b/.test(q);
+  return { tok, found };
+}
+
+// Does the quoted part of the message really state this quantity? Numbers are read from the
+// whole message, so a shortened quote cannot turn "two hundred" into "two".
+export function quoteSupports(quote, quantity, message = quote) {
+  const q = normal(quote);
+  const source = normal(message);
+  if (!q || !(quantity > 0) || !source.includes(q)) return false;
+  const { tok, found } = numbersIn(source);
+
+  const supportedAt = (start) => {
+    const end = start + q.length;
+    const numbers = found.filter((n) => n.start < end && n.end > start);
+    if (numbers.some((n) => n.value === quantity)) return true;
+    if (quantity !== 1 || numbers.some((n) => n.value !== null)) return false;
+    // "a website" means one, but not "a few" or "a couple"
+    return tok.some((x, i) => x.start >= start && x.end <= end && ['a', 'an', 'single'].includes(x.t) && !['half', 'quarter'].includes(tok[i - 1]?.t)
+      && !['few', 'couple', 'number', 'lot', 'bit', 'set', 'pair', 'range', 'half', 'quarter', ...Object.keys(SCALES)].includes(tok[i + 1]?.t));
+  };
+
+  // If the quoted words appear more than once, every place must support the quantity
+  for (let start = source.indexOf(q); start !== -1; start = source.indexOf(q, start + 1)) {
+    if (!supportedAt(start)) return false;
+  }
+  return true;
 }
 
 // Treat the model's answer as untrusted: keep only what passes these checks
@@ -97,7 +187,7 @@ export function validate(output, enquiry, catalogue) {
   const items = output.items.slice(0, MAX.items).map((item) => {
     const quote = clean(item?.quantity_quote, 120);
     const q = item?.quantity;
-    const supported = typeof q === 'number' && q > 0 && q <= 1e6 && quote && source.includes(normal(quote)) && quoteSupports(quote, q);
+    const supported = Number.isFinite(q) && typeof q === 'number' && q > 0 && q <= 1e6 && quote && quoteSupports(quote, q, source);
     return {
       description: clean(item?.description, 120),
       quantity: supported ? Math.round(q * 100) / 100 : null,

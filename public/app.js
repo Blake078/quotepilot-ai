@@ -621,22 +621,44 @@
     }
   }
 
+  const priceWarning = (product, code) => {
+    if (!product) return 'Not in your catalogue: enter a price';
+    if (product.currency !== code) return `Catalogue price is in ${product.currency}, not ${code}: enter a price`;
+    return Number.isFinite(product.price) ? '' : 'No catalogue price: enter a price';
+  };
+
+  // Money typed or filled in one currency must never be relabelled as another
+  function repriceDraft(form, code) {
+    $$('.line-item', form).forEach((row) => {
+      const product = row.dataset.product && byId(state.products, row.dataset.product);
+      const warning = priceWarning(product, code);
+      $('.f-price', row).value = warning ? '' : product.price;
+      $('[data-price-flag]', row)?.remove();
+      if (!warning) return;
+      if (!$('.flags', row)) row.insertAdjacentHTML('beforeend', '<ul class="flags"></ul>');
+      const li = document.createElement('li');
+      li.dataset.priceFlag = '';
+      li.textContent = warning;
+      $('.flags', row).prepend(li);
+    });
+    if (val(form, 'discountType') === 'amount') form.elements.discount.value = 0;
+  }
+
   // Prices come only from the saved catalogue, and only when the currency matches
   function draftFromResult() {
     const code = assistant.currency || state.settings.currency;
     const items = assistant.result.items.map((item) => {
       const product = item.productId && byId(state.products, item.productId);
       const priced = product && product.currency === code && Number.isFinite(product.price);
-      const flags = [];
-      if (!product) flags.push('Not in your catalogue: enter a price');
-      else if (!priced) flags.push(`Catalogue price is in ${product.currency}, not ${code}: enter a price`);
+      const priceFlag = priceWarning(product, code);
+      const flags = priceFlag ? [priceFlag] : [];
       if (item.quantity === null) flags.push('Quantity not stated: enter it');
       if (product) flags.push(`Priced per ${product.unit}: check the quantity`);
       item.missing.forEach((m) => flags.push(`Ask: ${m}`));
       const name = product ? product.name : item.description;
       const desc = item.specifications ? `${name} (${item.specifications})` : name;
       if (desc.length > 160) flags.push(`Full specification: ${item.specifications}`);
-      return { desc: desc.slice(0, 160), qty: item.quantity ?? '', price: priced ? product.price : '', flags, product, asked: item.description };
+      return { desc: desc.slice(0, 160), qty: item.quantity ?? '', price: priced ? product.price : '', flags, priceFlag, product, asked: item.description };
     });
     return {
       currency: code,
@@ -820,12 +842,12 @@
       });
   }
 
-  const lineItem = (item = { desc: '', qty: 1, price: '' }) => `<div class="line-item">
+  const lineItem = (item = { desc: '', qty: 1, price: '' }) => `<div class="line-item"${item.product ? ` data-product="${esc(item.product.id)}"` : ''}>
     <label class="field li-desc"><span>Description</span><input class="f-desc" required maxlength="160" value="${esc(item.desc)}"></label>
     <label class="field"><span>Qty</span><input class="f-qty" type="number" inputmode="decimal" min="0.01" step="0.01" required value="${esc(item.qty)}"></label>
     <label class="field"><span>Unit price</span><input class="f-price" type="number" inputmode="decimal" min="0" step="0.01" required value="${esc(item.price)}"></label>
     <button type="button" class="icon-btn" data-action="remove-line" aria-label="Remove line">${icon('close')}</button>
-    ${item.flags?.length ? `<ul class="flags">${item.flags.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>` : ''}
+    ${item.flags?.length ? `<ul class="flags">${item.flags.map((f) => `<li${f === item.priceFlag ? ' data-price-flag' : ''}>${esc(f)}</li>`).join('')}</ul>` : ''}
   </div>`;
 
   const templatePicker = ({ template, accent }) => `
@@ -1624,9 +1646,13 @@
       updateTotals(form);
     } else if (t.name === 'currency' && t.closest('#modal') && $('#catalogue', modal)) {
       const form = t.closest('form');
+      const isAiDraft = Boolean($('.ai-review', form));
+      if (isAiDraft) repriceDraft(form, t.value);
       fillCatalogue(form);
       updateTotals(form);
-      toast('Currency changed. Prices are not converted, so please check them.');
+      toast(isAiDraft
+        ? 'Currency changed. Only catalogue prices in this currency were filled in.'
+        : 'Currency changed. Prices are not converted, so please check them.');
     }
   });
 
