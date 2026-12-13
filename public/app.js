@@ -289,7 +289,8 @@
       return `
         ${pageHead(`Welcome back, ${esc(state.settings.owner.split(' ')[0] || 'there')}`, 'Here is how your business is doing.')}
         <div class="quick">
-          ${button('Create Quotation', 'new-quote', { primary: true, ic: 'plus' })}
+          ${button('Quote from enquiry', 'go', { primary: true, ic: 'ai', id: 'ai' })}
+          ${button('Create Quotation', 'new-quote', { ic: 'plus' })}
           ${button('Add Customer', 'new-customer', { ic: 'customers' })}
           ${button('Add Product', 'new-product', { ic: 'products' })}
         </div>
@@ -315,36 +316,34 @@
     },
 
     ai() {
-      const prompts = [
-        'Draft a quotation from a customer enquiry',
-        'Which invoices are overdue?',
-        'Summarise this month’s sales',
-        'Write a polite payment reminder'
-      ];
-      return `<section class="card ai" aria-label="AI Assistant">
-        <div class="ai-banner">${icon('ai')}<span><strong>AI integration is coming in the next development phase.</strong> Messages are saved on this device but not answered yet.</span></div>
-        <div class="ai-log" id="ai-log">
+      const length = assistant.enquiry.length;
+      return `
+        <div class="stack ai">
           <div class="ai-hero">
             <div class="ai-orb">${icon('ai')}</div>
-            <h2>Welcome to QuotePilot AI</h2>
-            <p>Your assistant for quoting and business admin. Once connected, it is planned to help you:</p>
+            <h2>Turn an enquiry into a quotation draft</h2>
+            <p>Paste a customer’s message. AI picks out what they want, matches it to your catalogue and lists what is missing. You review everything before saving.</p>
             <ul>
-              <li>Turn customer enquiries into quotation drafts for you to review</li>
-              <li>Analyse your sales, quotations and unpaid invoices</li>
-              <li>Write follow-ups, reminders and other admin messages</li>
+              <li>Prices come only from your catalogue</li>
+              <li>Missing quantities and prices are flagged, not guessed</li>
+              <li>Nothing is saved or sent automatically</li>
             </ul>
           </div>
-          ${state.chat.map(chatBubbles).join('')}
-        </div>
-        <div class="ai-foot">
-          <div class="chips">${prompts.map((p) => `<button type="button" class="chip" data-action="prompt">${p}</button>`).join('')}</div>
-          <form class="ai-form" data-form="chat">
-            <textarea name="message" id="ai-input" rows="1" placeholder="Type a message…" aria-label="Message" maxlength="2000"></textarea>
-            <button class="btn primary" type="submit" aria-label="Send">${icon('send')}Send</button>
+          <form class="card" data-form="enquiry">
+            <div class="card-head"><h2>Customer enquiry</h2><span class="small muted" id="ai-count">${length} / ${ENQUIRY_MAX}</span></div>
+            <div class="card-body stack">
+              <textarea name="enquiry" id="ai-input" rows="7" maxlength="${ENQUIRY_MAX}" aria-label="Customer enquiry" placeholder="Paste the email or WhatsApp message here…">${esc(assistant.enquiry)}</textarea>
+              <div class="chips">${SAMPLES.map(([label], i) => `<button type="button" class="chip" data-action="sample" data-id="${i}">${label}</button>`).join('')}</div>
+              <p class="small muted">The enquiry and your catalogue’s item names are sent to an AI model through Netlify AI Gateway. Prices and your customer list are not sent. Remove anything sensitive first.</p>
+              <p class="form-error" role="alert">${esc(assistant.error)}</p>
+              <div class="actions">
+                <button class="btn primary" type="submit"${assistant.busy ? ' disabled' : ''}>${assistant.busy ? '<span class="spinner"></span>Analysing…' : `${icon('ai')}Analyse enquiry`}</button>
+                ${button('Quote manually', 'new-quote')}
+              </div>
+            </div>
           </form>
-          ${state.chat.length ? `<div>${button('Clear messages', 'clear-chat', { cls: 'sm' })}</div>` : ''}
-        </div>
-      </section>`;
+          ${assistant.result ? assistantResult() : ''}
+        </div>`;
     },
 
     quotations() {
@@ -577,9 +576,157 @@
     }
   }
 
-  function chatBubbles(text) {
-    return `<div class="msg user">${esc(text)}</div><div class="msg system">Saved. AI replies are not connected yet; they arrive in the next development phase.</div>`;
+  /* ================= AI enquiry assistant ================= */
+  const ENQUIRY_MAX = 3000;
+  const SAMPLES = [
+    ['Website request', 'Hi, we need a website for our lodge with online booking, plus monthly maintenance for 6 months. We also want a logo and brand refresh. Can you quote us? We would like to launch before March.'],
+    ['Shop equipment', 'Good morning. Please quote for 3 point-of-sale terminals and some receipt printers for our new branch in Mutare. We also need staff training.'],
+    ['Network job', 'Can you install network cabling at our office? About 2 days of work I think. We have 14 computers and need Wi-Fi in the boardroom.']
+  ];
+  // Held in memory only, so the saved data format is unchanged
+  const assistant = { enquiry: '', result: null, error: '', busy: false, currency: null };
+
+  async function analyse() {
+    if (assistant.busy) return;
+    const enquiry = assistant.enquiry.trim();
+    if (enquiry.length < 10) { assistant.error = 'Paste an enquiry of at least 10 characters.'; render(); return; }
+    Object.assign(assistant, { busy: true, error: '', result: null, currency: state.settings.currency });
+    const refresh = () => { if (route() === 'ai') render(); };
+    refresh();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 40000);
+    try {
+      const response = await fetch('/api/extract-enquiry', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({ enquiry, catalogue: state.products.slice(0, 60).map(({ id, name, unit, type }) => ({ id, name, unit, type })) })
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        assistant.error = data?.message || (response.status === 429
+          ? 'Too many requests. Please wait a minute and try again.'
+          : 'AI is unavailable right now. You can still create quotations manually.');
+      } else if (!Array.isArray(data?.items)) {
+        assistant.error = 'AI is unavailable right now. You can still create quotations manually.';
+      } else {
+        assistant.result = data;
+      }
+    } catch (error) {
+      assistant.error = 'Could not reach the AI service. Check your connection. Manual quoting still works.';
+    } finally {
+      clearTimeout(timer);
+      assistant.busy = false;
+      refresh();
+    }
   }
+
+  const priceWarning = (product, code) => {
+    if (!product) return 'Not in your catalogue: enter a price';
+    if (product.currency !== code) return `Catalogue price is in ${product.currency}, not ${code}: enter a price`;
+    return Number.isFinite(product.price) ? '' : 'No catalogue price: enter a price';
+  };
+
+  function setPriceFlag(row, text) {
+    $('[data-price-flag]', row)?.remove();
+    if (!text) return;
+    if (!$('.flags', row)) row.insertAdjacentHTML('beforeend', '<ul class="flags"></ul>');
+    const li = document.createElement('li');
+    li.dataset.priceFlag = '';
+    li.textContent = text;
+    $('.flags', row).prepend(li);
+  }
+
+  // Money belongs to the currency it was entered in. While the editor is open, each line keeps
+  // its amount per currency, so nothing is relabelled or converted and switching back restores it.
+  function switchCurrency(form, from, to) {
+    $$('.line-item', form).forEach((row) => {
+      const input = $('.f-price', row);
+      row.prices = { ...row.prices, [from]: input.value };
+      const product = row.dataset.product && byId(state.products, row.dataset.product);
+      const fromCatalogue = product && !priceWarning(product, to) ? product.price : '';
+      // An amount the user already had in this currency always wins over the catalogue
+      input.value = row.prices[to] || fromCatalogue;
+      setPriceFlag(row, input.value !== '' ? '' : row.dataset.product ? priceWarning(product, to) : `Enter the price in ${to}`);
+    });
+  }
+
+  // A percentage and each currency's fixed discount are separate values, so a number
+  // entered as one is never reread as another
+  function switchDiscount(form, type, currency) {
+    const key = () => (form.dataset.discountType === 'amount' ? `amount:${form.dataset.currency}` : 'percent');
+    const input = form.elements.discount;
+    form.discounts = { ...form.discounts, [key()]: input.value };
+    form.dataset.discountType = type;
+    form.dataset.currency = currency;
+    input.value = form.discounts[key()] || 0;
+  }
+
+  // A retyped line is no longer that catalogue product
+  function unlinkProduct(row) {
+    if (!row.dataset.product) return;
+    delete row.dataset.product;
+    delete row.prices;
+    setPriceFlag(row, $('.f-price', row).value === '' ? 'Enter a price' : 'Description changed: check this price');
+  }
+
+  // Prices come only from the saved catalogue, and only when the currency matches
+  function draftFromResult() {
+    const code = assistant.currency || state.settings.currency;
+    const items = assistant.result.items.map((item) => {
+      const product = item.productId && byId(state.products, item.productId);
+      const priced = product && product.currency === code && Number.isFinite(product.price);
+      const priceFlag = priceWarning(product, code);
+      const flags = priceFlag ? [priceFlag] : [];
+      if (item.quantity === null) flags.push(item.quantityUnclear ? 'Check the quantity' : 'Quantity not stated: enter it');
+      if (product) flags.push(`Priced per ${product.unit}: check the quantity`);
+      item.missing.forEach((m) => flags.push(`Ask: ${m}`));
+      const name = product ? product.name : item.description;
+      const desc = item.specifications ? `${name} (${item.specifications})` : name;
+      if (desc.length > 160) flags.push(`Full specification: ${item.specifications}`);
+      return { desc: desc.slice(0, 160), qty: item.quantity ?? '', price: priced ? product.price : '', flags, priceFlag, product, asked: item.description, source: item.sourceText || '' };
+    });
+    return {
+      currency: code,
+      items: items.length ? items : [{ desc: '', qty: '', price: '', flags: [] }],
+      missing: assistant.result.missingInformation
+    };
+  }
+
+  const reviewPanel = (draft) => `
+    <div class="ai-review">
+      <strong>AI draft: check every line before saving</strong>
+      ${draft.missing.length ? `<div>Still to ask the customer:<ul>${draft.missing.map((m) => `<li>${esc(m)}</li>`).join('')}</ul></div>` : ''}
+      <div class="muted">These notes are not printed on the quotation.</div>
+    </div>`;
+
+  function assistantResult() {
+    const { items, missingInformation } = assistant.result;
+    if (!items.length) {
+      return `<section class="card">${empty('ai', 'No products or services found', 'Check the message is a request for a quote, or create the quotation manually.')}</section>`;
+    }
+    const draft = draftFromResult();
+    return `<section class="card">
+      <div class="card-head"><h2>Review what was found</h2>
+        <label class="small muted">Quote in <select id="ai-currency" style="width:auto">${currencyOptions(draft.currency)}</select></label>
+      </div>
+      <div class="card-body stack">
+        <ul class="ai-items">${draft.items.map((line) => `
+          <li>
+            <strong>${esc(line.desc)}</strong>
+            <span class="small muted">Asked for: ${esc(line.asked)}</span>
+            <span class="small">Quantity: <strong>${line.qty === '' ? 'missing' : esc(line.qty)}</strong> · Unit price: <strong>${line.price === '' ? 'missing' : esc(money(line.price, draft.currency))}</strong></span>
+            ${line.source ? `<span class="small muted source">From your message: “${esc(line.source)}”</span>` : ''}
+            <ul class="flags">${line.flags.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>
+          </li>`).join('')}
+        </ul>
+        ${missingInformation.length ? `<div class="small"><strong>Still to ask the customer</strong><ul style="padding-left:18px">${missingInformation.map((m) => `<li>${esc(m)}</li>`).join('')}</ul></div>` : ''}
+        <p class="small muted">AI can make mistakes. Compare this with the original message.</p>
+        <div class="actions">${button('Create quotation draft', 'ai-draft', { primary: true, ic: 'quote' })}${button('Start again', 'ai-clear')}</div>
+      </div>
+    </section>`;
+  }
+
   const matches = (text) => text.toLowerCase().includes(ui.filterText.toLowerCase());
   const filtered = (docs, filter, statusOf) => docs.filter((d) => {
     const c = customer(d.customerId);
@@ -600,7 +747,6 @@
     document.title = `${title} · QuotePilot AI`;
     $('#view').innerHTML = views[r]();
     renderShell();
-    if (r === 'ai' && state.chat.length) { const log = $('#ai-log'); log.scrollTop = log.scrollHeight; }
   }
 
   function notifications() {
@@ -614,7 +760,7 @@
   function renderShell() {
     const r = route();
     $('#nav').innerHTML = ROUTES.map(([id, label]) =>
-      `<a class="nav-link ${id === r ? 'active' : ''}" href="#/${id}"${id === r ? ' aria-current="page"' : ''}>${icon(id === 'quotations' ? 'quote' : id === 'invoices' ? 'invoice' : id)}${label}${id === 'ai' ? '<span class="nav-tag">Soon</span>' : ''}</a>`).join('');
+      `<a class="nav-link ${id === r ? 'active' : ''}" href="#/${id}"${id === r ? ' aria-current="page"' : ''}>${icon(id === 'quotations' ? 'quote' : id === 'invoices' ? 'invoice' : id)}${label}${id === 'ai' ? '<span class="nav-tag">AI</span>' : ''}</a>`).join('');
     $('#side-business').textContent = state.settings.business;
     $('#avatar-btn').textContent = initials(state.settings.owner);
 
@@ -708,8 +854,8 @@
         <label class="field full"><span>Name</span><input name="name" required maxlength="100" value="${esc(p.name)}"></label>
         <label class="field"><span>Type</span><select name="type">${['Product', 'Service'].map((t) => `<option${t === p.type ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
         <label class="field"><span>Unit</span><input name="unit" required maxlength="20" value="${esc(p.unit)}"></label>
-        <label class="field"><span>Price</span><input name="price" type="number" inputmode="decimal" min="0" step="0.01" required value="${esc(p.price)}"></label>
         <label class="field"><span>Currency</span><select name="currency">${currencyOptions(p.currency)}</select></label>
+        <label class="field"><span>Price</span><input name="price" type="number" inputmode="decimal" min="0" step="0.01" required value="${esc(p.price)}"></label>
       </div>`,
       formButtons(id ? 'Save changes' : 'Add item'),
       (form) => {
@@ -721,13 +867,16 @@
         if (!id) goTo('products');
         commit(id ? 'Item updated' : 'Item added');
       });
+    $('form', modal).dataset.priceCurrency = p.currency;
   }
 
-  const lineItem = (item = { desc: '', qty: 1, price: '' }) => `<div class="line-item">
+  const lineItem = (item = { desc: '', qty: 1, price: '' }) => `<div class="line-item"${item.product ? ` data-product="${esc(item.product.id)}"` : ''}>
     <label class="field li-desc"><span>Description</span><input class="f-desc" required maxlength="160" value="${esc(item.desc)}"></label>
     <label class="field"><span>Qty</span><input class="f-qty" type="number" inputmode="decimal" min="0.01" step="0.01" required value="${esc(item.qty)}"></label>
     <label class="field"><span>Unit price</span><input class="f-price" type="number" inputmode="decimal" min="0" step="0.01" required value="${esc(item.price)}"></label>
     <button type="button" class="icon-btn" data-action="remove-line" aria-label="Remove line">${icon('close')}</button>
+    ${item.source ? `<p class="small muted source">From your message: “${esc(item.source)}”</p>` : ''}
+    ${item.flags?.length ? `<ul class="flags">${item.flags.map((f) => `<li${f === item.priceFlag ? ' data-price-flag' : ''}>${esc(f)}</li>`).join('')}</ul>` : ''}
   </div>`;
 
   const templatePicker = ({ template, accent }) => `
@@ -760,10 +909,15 @@
       <div><span>Tax (${esc(doc.taxRate)}%)</span><span>${esc(money(t.tax, doc.currency))}</span></div>
       <div class="grand"><span>Total</span><span>${esc(money(t.total, doc.currency))}</span></div>`;
   };
-  const updateTotals = (form) => { const box = $('.totals', form); if (box) box.innerHTML = totalsHtml(readDoc(form)); };
+  const updateTotals = (form) => {
+    const box = $('.totals', form);
+    if (!box) return;
+    const incomplete = ($('.ai-review', form) || form.dataset.repriced) && $$('.f-qty, .f-price', form).some((el) => el.value === '');
+    box.innerHTML = totalsHtml(readDoc(form)) + (incomplete ? '<p class="small notice">Total is incomplete until every quantity and price is filled in.</p>' : '');
+  };
 
   // Quotations and invoices share one editor
-  function docForm(kind, { id, customerId } = {}) {
+  function docForm(kind, { id, customerId, draft: aiDraft } = {}) {
     const isQuote = kind === 'quote';
     const list = isQuote ? state.quotes : state.invoices;
     if (!state.customers.length) { toast('Add a customer first'); customerForm(); return; }
@@ -774,14 +928,17 @@
       currency: state.settings.currency, taxRate: state.settings.taxRate,
       items: [{ desc: '', qty: 1, price: '' }], notes: (isQuote ? state.settings.terms : state.settings.invoiceTerms) || '',
       paymentTerms: isQuote ? state.settings.paymentTerms || '' : '',
-      template: state.settings.template, accent: state.settings.accent, discountType: 'percent', discount: 0
+      template: state.settings.template, accent: state.settings.accent, discountType: 'percent', discount: 0,
+      // An AI draft must have its customer chosen by the user
+      ...(aiDraft ? { customerId: '', currency: aiDraft.currency, items: aiDraft.items } : {})
     };
     const endKey = isQuote ? 'validUntil' : 'dueDate';
     const statuses = isQuote ? ['draft', 'pending', 'approved', 'declined'] : ['unpaid', 'paid'];
 
     openModal(existing ? `Edit ${esc(existing.number)}` : isQuote ? 'Create quotation' : 'New invoice', `
+      ${aiDraft ? reviewPanel(aiDraft) : ''}
       <div class="form-grid">
-        <label class="field full"><span>Customer</span><select name="customerId">${state.customers.map((c) => `<option value="${c.id}"${c.id === doc.customerId ? ' selected' : ''}>${esc(c.name)}${c.company ? ' — ' + esc(c.company) : ''}</option>`).join('')}</select></label>
+        <label class="field full"><span>Customer</span><select name="customerId"${aiDraft ? ' required' : ''}>${aiDraft ? '<option value="">Choose a customer…</option>' : ''}${state.customers.map((c) => `<option value="${c.id}"${c.id === doc.customerId ? ' selected' : ''}>${esc(c.name)}${c.company ? ' — ' + esc(c.company) : ''}</option>`).join('')}</select></label>
         <label class="field"><span>Date</span><input type="date" name="date" required value="${doc.date}"></label>
         <label class="field"><span>${isQuote ? 'Valid until' : 'Due date'}</span><input type="date" name="end" required value="${doc[endKey]}"></label>
         <label class="field"><span>Currency</span><select name="currency">${currencyOptions(doc.currency)}</select></label>
@@ -817,6 +974,8 @@
         commit(`${isQuote ? 'Quotation' : 'Invoice'} saved`);
       });
     const form = $('form', modal);
+    form.dataset.currency = val(form, 'currency');
+    form.dataset.discountType = val(form, 'discountType');
     fillCatalogue(form);
     updateTotals(form);
 
@@ -828,6 +987,16 @@
       };
     }
     previewDraft = () => {
+      const unfinished = aiDraft
+        ? $$('input[required], select[required]', form).some((el) => !el.checkValidity())
+        : form.dataset.repriced && $$('.f-price', form).some((el) => !el.checkValidity());
+      if (unfinished) {
+        $('.form-error', form).textContent = aiDraft
+          ? 'Choose a customer and fill in the flagged quantities and prices before previewing.'
+          : 'Enter the missing prices before previewing.';
+        $('.form-error', form).scrollIntoView({ block: 'center' });
+        return;
+      }
       const number = existing?.number || nextNumber(list, isQuote ? 'QT-' : 'INV-', isQuote ? 1000 : 2000);
       showPreview(documentData(kind, { ...draft(form), number }));
     };
@@ -1438,8 +1607,9 @@
       $('#chart-value', card).textContent = el.dataset.value;
       $('#chart-month', card).textContent = el.dataset.month;
     },
-    prompt: (el) => { const input = $('#ai-input'); input.value = el.textContent; input.focus(); },
-    'clear-chat': () => { state.chat = []; commit('Messages cleared'); },
+    sample: (el) => { assistant.enquiry = SAMPLES[el.dataset.id][1]; assistant.result = null; assistant.error = ''; render(); },
+    'ai-draft': () => docForm('quote', { draft: draftFromResult() }),
+    'ai-clear': () => { Object.assign(assistant, { enquiry: '', result: null, error: '' }); render(); window.scrollTo(0, 0); },
     export: () => {
       const url = URL.createObjectURL(new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' }));
       const a = Object.assign(document.createElement('a'), { href: url, download: `quotepilot-backup-${today()}.json` });
@@ -1472,6 +1642,11 @@
   document.addEventListener('input', (e) => {
     const t = e.target;
     if (t.name === 'accent') t.closest('form').querySelector('.tpl-grid').style.setProperty('--accent', t.value);
+    if (t.id === 'ai-input') {
+      assistant.enquiry = t.value;
+      $('#ai-count').textContent = `${t.value.length} / ${ENQUIRY_MAX}`;
+    }
+    if (t.classList.contains('f-desc')) unlinkProduct(t.closest('.line-item'));
     if (t === searchInput) runSearch();
     else if (t.id === 'list-filter') {
       ui.filterText = t.value;
@@ -1484,7 +1659,10 @@
 
   document.addEventListener('change', (e) => {
     const t = e.target;
-    if (t.id === 'logo-input') {
+    if (t.id === 'ai-currency') {
+      assistant.currency = t.value;
+      render();
+    } else if (t.id === 'logo-input') {
       uploadLogo(t);
     } else if (t.id === 'quick-currency') {
       state.settings.currency = t.value;
@@ -1499,15 +1677,33 @@
       const rows = $$('.line-item', form);
       const lastRow = rows[rows.length - 1];
       const blank = lastRow && !$('.f-desc', lastRow).value && !$('.f-price', lastRow).value;
-      const html = lineItem({ desc: p.name, qty: 1, price: p.price });
+      const html = lineItem({ desc: p.name, qty: 1, price: p.price, product: p });
       if (blank) lastRow.outerHTML = html; else $('#lines', form).insertAdjacentHTML('beforeend', html);
       t.value = '';
       updateTotals(form);
     } else if (t.name === 'currency' && t.closest('#modal') && $('#catalogue', modal)) {
       const form = t.closest('form');
+      const from = form.dataset.currency;
+      if (from !== t.value) {
+        switchCurrency(form, from, t.value);
+        switchDiscount(form, form.dataset.discountType, t.value);
+        form.dataset.repriced = '1';
+      }
       fillCatalogue(form);
       updateTotals(form);
-      toast('Currency changed. Prices are not converted, so please check them.');
+      toast('Currency changed. Prices are not converted: enter any that are blank.');
+    } else if (t.name === 'discountType') {
+      const form = t.closest('form');
+      switchDiscount(form, t.value, form.dataset.currency);
+      updateTotals(form);
+    } else if (t.name === 'currency' && t.closest('form')?.dataset.priceCurrency) {
+      // Catalogue product: the same rule as quotation lines
+      const form = t.closest('form');
+      const input = form.elements.price;
+      form.prices = { ...form.prices, [form.dataset.priceCurrency]: input.value };
+      form.dataset.priceCurrency = t.value;
+      input.value = form.prices[t.value] ?? '';
+      if (input.value === '') toast(`Prices are not converted. Enter the price in ${t.value}.`);
     }
   });
 
@@ -1517,13 +1713,8 @@
     if (!type) return;
     e.preventDefault();
 
-    if (type === 'chat') {
-      const text = val(form, 'message');
-      if (!text) return;
-      state.chat.push(text);
-      save();
-      render();
-      $('#ai-input').focus();
+    if (type === 'enquiry') {
+      analyse();
     } else if (type === 'settings') {
       const data = Object.fromEntries(new FormData(form));
       Object.keys(data).forEach((k) => { data[k] = data[k].trim(); });
@@ -1551,10 +1742,6 @@
       if (document.body.classList.contains('nav-open')) actions['close-nav']();
     }
     if (e.key === 'Enter' && e.target === searchInput) results.querySelector('.pop-item')?.click();
-    if (e.key === 'Enter' && !e.shiftKey && e.target.id === 'ai-input') {
-      e.preventDefault();
-      e.target.form.requestSubmit();
-    }
     // Enter in a line-item field should not save the whole document early
     if (e.key === 'Enter' && e.target.closest('.line-item') && e.target.tagName === 'INPUT') e.preventDefault();
   });
