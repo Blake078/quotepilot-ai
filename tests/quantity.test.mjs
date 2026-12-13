@@ -38,3 +38,25 @@ test('an unsupported quantity is left blank in the result', () => {
     'Please quote for two hundred chairs', []);
   assert.equal(out.items[0].quantity, null);
 });
+
+test('budgets, prices, dates, addresses, specifications and measurements are not quantities', () => {
+  for (const [n, text] of [
+    // The five failures found in the audit
+    [5, '5 grand budget'], [100, '100 litre tank'], [24, '24 port switch'], [14, 'deliver on 14 December'], [12, '12 Main Street'],
+    [100, '100 litre tanks'], [24, '24 port switches'], [15, '15 inch laptops'], [27, '27" monitors'], [50, '50 metres of cable'],
+    [2, '2 x 3 m banner'], [3, '3 drawer desks'], [4, '4 door cabinets'], [8, '8 channel DVR'], [3, '3 phase inverters'], [5, '5 star hotel website'],
+    [900, 'ZWG 900 budget'], [500, 'budget of about 500 for chairs'], [500, 'our budget is 500, chairs included'], [10, '10% discount on chairs'],
+    [14, 'we need them by December 14'], [2026, '2026 calendars'], [3, 'needed in 3 days'], [30, '30 days payment terms'], [2, '2 year warranty'],
+    [12, '12 Baines Avenue offices'], [14, '14 Victoria Gardens'], [77, 'call me on 077 123 4567'], [5, 'up to 5 cameras'], [2, 'two-day training course'],
+    [2, '2 bedroom units'], [10, 'a 10 user licences pack'], [24, '24 hour support lines']
+  ]) assert.ok(!quoteSupports(text, n), `${text} must not allow ${n}`);
+});
+
+test('ordinary counted items are still accepted', () => {
+  for (const [n, text] of [
+    [3, 'Please quote for 3 point-of-sale terminals and some printers'], [6, 'monthly maintenance for 6 months. We also want a logo'],
+    [2, 'About 2 days of work I think.'], [14, 'We have 14 computers and need Wi-Fi'], [3, '3 new wireless access points'],
+    [10, '10 A4 reams'], [5, '5 laptops and 1 printer'], [1, '5 laptops and 1 printer'], [5, 'Laptops: 5'], [5, 'quantity: 5'],
+    [2, '2 x 100 litre tanks'], [2, '2 x 500GB drives'], [5, '5 heavy-duty printers'], [4, '4 security cameras for the shop'], [20, '20 staff']
+  ]) assert.ok(quoteSupports(text, n), `${text} should allow ${n}`);
+});

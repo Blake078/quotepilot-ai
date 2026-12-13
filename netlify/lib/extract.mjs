@@ -71,6 +71,78 @@ const wordValue = (w) => (UNITS.includes(w) ? UNITS.indexOf(w) : TENS.includes(w
 const tokenise = (source) => [...source.matchAll(/\d+(?:[.,]\d+)*|[a-z]+|[^\sa-z0-9]/g)]
   .map((m) => ({ t: m[0], start: m.index, end: m.index + m[0].length }));
 
+// A number only counts as a quantity when nothing marks it as something else and the words
+// around it show that things are being counted. Anything uncertain is left for the user.
+const words = (s) => new Set(s.split(' '));
+const MONEY_WORDS = words('$ € £ r usd zar zig zwg dollar dollars rand rands pound pounds euro euros grand budget price priced cost costs spend pay paid worth deposit balance');
+const DATE_WORDS = words('january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec monday tuesday wednesday thursday friday saturday sunday');
+const STREET_WORDS = words('street st road rd avenue ave drive lane close crescent way court boulevard gardens park estate highway');
+const LABEL_BEFORE = words('at house stand flat room floor box plot suite no # phone tel call whatsapp ref invoice order model version grade size least not maximum max');
+// Units and product features: "100 litre tank", "24 port switch", "3 drawer desk"
+const MEASURES = words('% percent " ” \' l ml litre litres liter liters kg g gram grams ton tons tonne tonnes mm cm m km metre metres meter meters inch inches ft feet foot sqm square gb tb mb gig gigs mhz ghz hz v volt volts w watt watts kw kva va amp amps ah mp megapixel megapixels port ports core cores channel channels seater drawer door tier phase way ply page sided colour color star bed burner plate line socket step bedroom user');
+const TIME_UNITS = words('second seconds minute minutes hour hours day days week weeks month months year years');
+const AFTER_TIME = words('payment terms notice warranty guarantee ago lead time from delivery');
+const PEOPLE = words('people staff men women children');
+const NOT_PLURAL = words('is as was has its this plus gas yes us thanks please sales');
+const STOP = words('of for at on in to and with from by or but per if so then the a an is are was will we i');
+
+const isWord = (t) => /^[a-z]+$/.test(t);
+const isPlural = (t) => PEOPLE.has(t) || (t.length > 2 && t.endsWith('s') && !/(ss|us|is)$/.test(t) && !NOT_PLURAL.has(t));
+
+// The next few words of the same phrase, keeping "point-of-sale" and "A4" together
+function phraseAfter(tok, last) {
+  const out = [];
+  for (let i = last + 1; i < tok.length && out.length < 5; i++) {
+    const t = tok[i].t;
+    const joinedNext = tok[i + 1]?.start === tok[i].end;
+    const joinedPrev = tok[i - 1]?.end === tok[i].start;
+    if ((t === '-' || t === '/') && joinedPrev && joinedNext) continue;
+    // both halves of codes such as "A4"
+    const inCode = /^\d/.test(t)
+      ? (joinedNext && isWord(tok[i + 1].t)) || (joinedPrev && isWord(tok[i - 1].t))
+      : joinedNext && /^\d/.test(tok[i + 1]?.t ?? '');
+    if (inCode) continue;
+    const insideCompound = tok[i - 1]?.t === '-' || tok[i + 1]?.t === '-';
+    if (!isWord(t) || (STOP.has(t) && !insideCompound)) break;
+    out.push(t);
+  }
+  return out;
+}
+
+function isQuantity(tok, first, last, value) {
+  const at = (i) => tok[i]?.t ?? '';
+  const before = at(first - 1);
+  const after = at(last + 1) === '-' ? at(last + 2) : at(last + 1);
+
+  // Words earlier in the same clause, such as "budget of about" or "price:"
+  const lead = [];
+  for (let i = first - 1; i >= 0 && lead.length < 3; i--) {
+    if (/^[.!?;,]$/.test(at(i))) break;
+    lead.push(at(i));
+  }
+  if (lead.some((w) => MONEY_WORDS.has(w)) || MONEY_WORDS.has(after)) return false;
+  if (DATE_WORDS.has(before) || DATE_WORDS.has(after) || (value >= 2020 && value <= 2035)) return false;
+  if (LABEL_BEFORE.has(before) || (before === '.' && at(first - 2) === 'no') || (before === 'to' && at(first - 2) === 'up')) return false;
+  if (MEASURES.has(after)) return false;
+  if (tok.slice(last + 1, last + 6).some((x) => STREET_WORDS.has(x.t))) return false;
+  // "in 3 days", "30 days payment", "2 year warranty" are timing, not quantities
+  if (TIME_UNITS.has(after) && (['within', 'in', 'after', 'every', 'next'].includes(before) || AFTER_TIME.has(at(last + 2)))) return false;
+
+  // "24 hour support lines": a singular time unit after several describes what follows
+  if (value > 1 && TIME_UNITS.has(after) && !after.endsWith('s')) return false;
+
+  // Positive evidence that something is being counted
+  if (tok.slice(first, last + 1).some((x) => x.t === 'dozen')) return true;
+  if (['qty', 'quantity'].includes(before) || ['qty', 'quantity'].includes(at(first - 2))) return true;
+  // "3 x laptop" counts items, but "2 x 3 m banner" is a size
+  if (after === 'x') return !/^\d/.test(at(last + 2)) || tok.slice(last + 4, last + 8).some((x) => isPlural(x.t));
+  if (before === 'x' && !/^\d/.test(at(first - 2))) return true;
+  if (before === ':' && isPlural(at(first - 2))) return true;
+  const phrase = phraseAfter(tok, last);
+  if (value === 1) return phrase.length > 0 && !MEASURES.has(phrase[0]);
+  return phrase.some(isPlural);
+}
+
 // Finds every complete number in the message. value is null when it cannot safely be a quantity.
 function numbersIn(source) {
   const tok = tokenise(source);
@@ -138,6 +210,7 @@ function numbersIn(source) {
       if (/^[a-z]+$/.test(before) && before !== 'x' && joined(first - 1, first)) bad = true;
       if (after === '-' && joined(i, i + 1) && /^[a-z]/.test(at(i + 2))) bad = true;
     }
+    if (!bad) bad = !isQuantity(tok, first, i, value);
     found.push({ first, last: i, start: tok[first].start, end: tok[i].end, value: bad ? null : value });
   }
 
@@ -169,7 +242,7 @@ export function quoteSupports(quote, quantity, message = quote) {
     if (quantity !== 1 || numbers.some((n) => n.value !== null)) return false;
     // "a website" means one, but not "a few" or "a couple"
     return tok.some((x, i) => x.start >= start && x.end <= end && ['a', 'an', 'single'].includes(x.t) && !['half', 'quarter'].includes(tok[i - 1]?.t)
-      && !['few', 'couple', 'number', 'lot', 'bit', 'set', 'pair', 'range', 'half', 'quarter', ...Object.keys(SCALES)].includes(tok[i + 1]?.t));
+      && !['few', 'couple', 'number', 'lot', 'bit', 'set', 'pair', 'range', 'half', 'quarter', 'grand', 'budget', 'price', 'cost', ...Object.keys(SCALES)].includes(tok[i + 1]?.t));
   };
 
   // If the quoted words appear more than once, every place must support the quantity

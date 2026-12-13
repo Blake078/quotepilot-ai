@@ -627,21 +627,41 @@
     return Number.isFinite(product.price) ? '' : 'No catalogue price: enter a price';
   };
 
-  // Money typed or filled in one currency must never be relabelled as another
-  function repriceDraft(form, code) {
+  function setPriceFlag(row, text) {
+    $('[data-price-flag]', row)?.remove();
+    if (!text) return;
+    if (!$('.flags', row)) row.insertAdjacentHTML('beforeend', '<ul class="flags"></ul>');
+    const li = document.createElement('li');
+    li.dataset.priceFlag = '';
+    li.textContent = text;
+    $('.flags', row).prepend(li);
+  }
+
+  // Money belongs to the currency it was entered in. While the editor is open, each line keeps
+  // its amount per currency, so nothing is relabelled or converted and switching back restores it.
+  function switchCurrency(form, from, to) {
     $$('.line-item', form).forEach((row) => {
+      const input = $('.f-price', row);
+      row.prices = { ...row.prices, [from]: input.value };
       const product = row.dataset.product && byId(state.products, row.dataset.product);
-      const warning = priceWarning(product, code);
-      $('.f-price', row).value = warning ? '' : product.price;
-      $('[data-price-flag]', row)?.remove();
-      if (!warning) return;
-      if (!$('.flags', row)) row.insertAdjacentHTML('beforeend', '<ul class="flags"></ul>');
-      const li = document.createElement('li');
-      li.dataset.priceFlag = '';
-      li.textContent = warning;
-      $('.flags', row).prepend(li);
+      const fromCatalogue = product && !priceWarning(product, to) ? product.price : '';
+      // An amount the user already had in this currency always wins over the catalogue
+      input.value = row.prices[to] || fromCatalogue;
+      setPriceFlag(row, input.value !== '' ? '' : row.dataset.product ? priceWarning(product, to) : `Enter the price in ${to}`);
     });
-    if (val(form, 'discountType') === 'amount') form.elements.discount.value = 0;
+    if (val(form, 'discountType') === 'amount') {
+      const discount = form.elements.discount;
+      form.discounts = { ...form.discounts, [from]: discount.value };
+      discount.value = form.discounts[to] || 0;
+    }
+  }
+
+  // A retyped line is no longer that catalogue product
+  function unlinkProduct(row) {
+    if (!row.dataset.product) return;
+    delete row.dataset.product;
+    delete row.prices;
+    setPriceFlag(row, $('.f-price', row).value === '' ? 'Enter a price' : 'Description changed: check this price');
   }
 
   // Prices come only from the saved catalogue, and only when the currency matches
@@ -883,7 +903,7 @@
   const updateTotals = (form) => {
     const box = $('.totals', form);
     if (!box) return;
-    const incomplete = $('.ai-review', form) && $$('.f-qty, .f-price', form).some((el) => el.value === '');
+    const incomplete = ($('.ai-review', form) || form.dataset.repriced) && $$('.f-qty, .f-price', form).some((el) => el.value === '');
     box.innerHTML = totalsHtml(readDoc(form)) + (incomplete ? '<p class="small notice">Total is incomplete until every quantity and price is filled in.</p>' : '');
   };
 
@@ -945,6 +965,7 @@
         commit(`${isQuote ? 'Quotation' : 'Invoice'} saved`);
       });
     const form = $('form', modal);
+    form.dataset.currency = val(form, 'currency');
     fillCatalogue(form);
     updateTotals(form);
 
@@ -956,8 +977,13 @@
       };
     }
     previewDraft = () => {
-      if (aiDraft && $$('input[required], select[required]', form).some((el) => !el.checkValidity())) {
-        $('.form-error', form).textContent = 'Choose a customer and fill in the flagged quantities and prices before previewing.';
+      const unfinished = aiDraft
+        ? $$('input[required], select[required]', form).some((el) => !el.checkValidity())
+        : form.dataset.repriced && $$('.f-price', form).some((el) => !el.checkValidity());
+      if (unfinished) {
+        $('.form-error', form).textContent = aiDraft
+          ? 'Choose a customer and fill in the flagged quantities and prices before previewing.'
+          : 'Enter the missing prices before previewing.';
         $('.form-error', form).scrollIntoView({ block: 'center' });
         return;
       }
@@ -1610,6 +1636,7 @@
       assistant.enquiry = t.value;
       $('#ai-count').textContent = `${t.value.length} / ${ENQUIRY_MAX}`;
     }
+    if (t.classList.contains('f-desc')) unlinkProduct(t.closest('.line-item'));
     if (t === searchInput) runSearch();
     else if (t.id === 'list-filter') {
       ui.filterText = t.value;
@@ -1640,19 +1667,21 @@
       const rows = $$('.line-item', form);
       const lastRow = rows[rows.length - 1];
       const blank = lastRow && !$('.f-desc', lastRow).value && !$('.f-price', lastRow).value;
-      const html = lineItem({ desc: p.name, qty: 1, price: p.price });
+      const html = lineItem({ desc: p.name, qty: 1, price: p.price, product: p });
       if (blank) lastRow.outerHTML = html; else $('#lines', form).insertAdjacentHTML('beforeend', html);
       t.value = '';
       updateTotals(form);
     } else if (t.name === 'currency' && t.closest('#modal') && $('#catalogue', modal)) {
       const form = t.closest('form');
-      const isAiDraft = Boolean($('.ai-review', form));
-      if (isAiDraft) repriceDraft(form, t.value);
+      const from = form.dataset.currency;
+      if (from !== t.value) {
+        switchCurrency(form, from, t.value);
+        form.dataset.currency = t.value;
+        form.dataset.repriced = '1';
+      }
       fillCatalogue(form);
       updateTotals(form);
-      toast(isAiDraft
-        ? 'Currency changed. Only catalogue prices in this currency were filled in.'
-        : 'Currency changed. Prices are not converted, so please check them.');
+      toast('Currency changed. Prices are not converted: enter any that are blank.');
     }
   });
 
