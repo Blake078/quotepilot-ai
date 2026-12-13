@@ -678,13 +678,13 @@
       const priced = product && product.currency === code && Number.isFinite(product.price);
       const priceFlag = priceWarning(product, code);
       const flags = priceFlag ? [priceFlag] : [];
-      if (item.quantity === null) flags.push('Quantity not stated: enter it');
+      if (item.quantity === null) flags.push(item.quantityUnclear ? 'Check the quantity' : 'Quantity not stated: enter it');
       if (product) flags.push(`Priced per ${product.unit}: check the quantity`);
       item.missing.forEach((m) => flags.push(`Ask: ${m}`));
       const name = product ? product.name : item.description;
       const desc = item.specifications ? `${name} (${item.specifications})` : name;
       if (desc.length > 160) flags.push(`Full specification: ${item.specifications}`);
-      return { desc: desc.slice(0, 160), qty: item.quantity ?? '', price: priced ? product.price : '', flags, priceFlag, product, asked: item.description };
+      return { desc: desc.slice(0, 160), qty: item.quantity ?? '', price: priced ? product.price : '', flags, priceFlag, product, asked: item.description, source: item.sourceText || '' };
     });
     return {
       currency: code,
@@ -716,6 +716,7 @@
             <strong>${esc(line.desc)}</strong>
             <span class="small muted">Asked for: ${esc(line.asked)}</span>
             <span class="small">Quantity: <strong>${line.qty === '' ? 'missing' : esc(line.qty)}</strong> · Unit price: <strong>${line.price === '' ? 'missing' : esc(money(line.price, draft.currency))}</strong></span>
+            ${line.source ? `<span class="small muted source">From your message: “${esc(line.source)}”</span>` : ''}
             <ul class="flags">${line.flags.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>
           </li>`).join('')}
         </ul>
@@ -874,6 +875,7 @@
     <label class="field"><span>Qty</span><input class="f-qty" type="number" inputmode="decimal" min="0.01" step="0.01" required value="${esc(item.qty)}"></label>
     <label class="field"><span>Unit price</span><input class="f-price" type="number" inputmode="decimal" min="0" step="0.01" required value="${esc(item.price)}"></label>
     <button type="button" class="icon-btn" data-action="remove-line" aria-label="Remove line">${icon('close')}</button>
+    ${item.source ? `<p class="small muted source">From your message: “${esc(item.source)}”</p>` : ''}
     ${item.flags?.length ? `<ul class="flags">${item.flags.map((f) => `<li${f === item.priceFlag ? ' data-price-flag' : ''}>${esc(f)}</li>`).join('')}</ul>` : ''}
   </div>`;
 

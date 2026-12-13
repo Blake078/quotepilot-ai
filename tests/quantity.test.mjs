@@ -60,3 +60,44 @@ test('ordinary counted items are still accepted', () => {
     [2, '2 x 100 litre tanks'], [2, '2 x 500GB drives'], [5, '5 heavy-duty printers'], [4, '4 security cameras for the shop'], [20, '20 staff']
   ]) assert.ok(quoteSupports(text, n), `${text} should allow ${n}`);
 });
+
+test('counted items are accepted alongside money, names, places and addresses', () => {
+  for (const [n, text] of [
+    [10, 'Please quote for 10 chairs.'], [3, 'What is the cost of 3 terminals?'], [500, 'Cost of 500 bags'], [5, 'Office 5 chairs'],
+    [5, 'We need 5 computers.'], [20, 'Supply 20 bags of cement.'], [200, 'Please quote for two hundred chairs and 3 POS terminals.'],
+    [3, 'Please quote for two hundred chairs and 3 POS terminals.'], [3, 'Budget 5 grand for 3 POS terminals.'], [5, 'Deliver to 12 Main Street: 5 computers.'],
+    [10, 'Please send a price for 10 chairs'], [5, 'We will pay for 5 laptops'], [5, 'We need 5 computers, 12 Main Street'],
+    [10, 'We need 10 road signs'], [10, '10 smart TVs'], [30, '30 LED screens'], [30, 'Supply 30 HD monitors'], [65, 'Supply 65 TVs'],
+    [3, 'We have 3 rooms to paint'], [5, '5 computers at Main Street office']
+  ]) assert.ok(quoteSupports(text, n), `${text} should allow ${n}`);
+});
+
+test('names, specifications, amounts, addresses and places stay blank', () => {
+  for (const [n, text] of [
+    [11, 'Windows 11 laptops.'], [365, 'Office 365 licences.'], [450, 'HP ProBook 450 laptops.'], [65, '65 UHD TVs.'], [55, '55 4K monitors'],
+    [5, 'Budget 5 grand for 3 POS terminals.'], [12, 'Deliver to 12 Main Street: 5 computers.'], [2, 'We have 2 offices and need chairs.'],
+    [24, '24-port switches.'], [500, 'Budget of 500 for chairs'], [500, 'our budget is 500'], [500, 'budget of 500 covers chairs'],
+    [500, 'the price is 500 for chairs'], [500, 'a deposit of 500 for desks'], [500, 'cost of 500 sounds fine'], [3, 'Our 3 shops need signage'],
+    [2, 'We have 2 warehouses that need cameras'], [2, 'the 2 offices need chairs'], [14, '14 Victoria Gardens'], [12, '12 Samora Machel Avenue'],
+    [10, 'within 10 working days we need desks'], [2, 'phase 2 works for the offices']
+  ]) assert.ok(!quoteSupports(text, n), `${text} must not allow ${n}`);
+});
+
+test('a rejected number is reported as unclear and keeps the customer’s sentence', () => {
+  const enquiry = 'Hello. We need Windows 11 laptops for the team.\nAlso a few chairs, and 3 desks.';
+  const item = (description, quantity, quantity_quote) => ({ description, quantity, quantity_quote });
+  const [laptops, chairs, desks, invented] = validate({ items: [
+    item('Laptops', 11, 'Windows 11 laptops'), item('Chairs', 3, 'a few chairs'), item('Desks', 3, '3 desks'), item('Printers', 4, '4 printers')
+  ] }, enquiry, []).items;
+  assert.deepEqual([laptops.quantity, laptops.quantityUnclear], [null, true]);
+  assert.equal(laptops.sourceText, 'We need Windows 11 laptops for the team.');
+  assert.deepEqual([chairs.quantity, chairs.quantityUnclear], [null, false]);
+  assert.deepEqual([desks.quantity, desks.quantityUnclear, desks.sourceText], [3, false, 'Also a few chairs, and 3 desks.']);
+  assert.deepEqual([invented.quantity, invented.quantityUnclear, invented.sourceText], [null, false, null]);
+});
+
+test('a long sentence is shortened around the quoted words', () => {
+  const enquiry = `${'very '.repeat(80)}urgent order of 7 desks ${'please '.repeat(80)}`;
+  const [desks] = validate({ items: [{ description: 'Desks', quantity: 7, quantity_quote: '7 desks' }] }, enquiry, []).items;
+  assert.ok(desks.sourceText.includes('7 desks') && desks.sourceText.startsWith('…') && desks.sourceText.length < 200);
+});

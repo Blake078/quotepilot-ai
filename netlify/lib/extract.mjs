@@ -77,7 +77,7 @@ const words = (s) => new Set(s.split(' '));
 const MONEY_WORDS = words('$ € £ r usd zar zig zwg dollar dollars rand rands pound pounds euro euros grand budget price priced cost costs spend pay paid worth deposit balance');
 const DATE_WORDS = words('january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec monday tuesday wednesday thursday friday saturday sunday');
 const STREET_WORDS = words('street st road rd avenue ave drive lane close crescent way court boulevard gardens park estate highway');
-const LABEL_BEFORE = words('at house stand flat room floor box plot suite no # phone tel call whatsapp ref invoice order model version grade size least not maximum max');
+const LABEL_BEFORE = words('at house stand flat room floor box plot suite no # phone tel call whatsapp ref invoice order model version grade size least not maximum max phase');
 // Units and product features: "100 litre tank", "24 port switch", "3 drawer desk"
 const MEASURES = words('% percent " ” \' l ml litre litres liter liters kg g gram grams ton tons tonne tonnes mm cm m km metre metres meter meters inch inches ft feet foot sqm square gb tb mb gig gigs mhz ghz hz v volt volts w watt watts kw kva va amp amps ah mp megapixel megapixels port ports core cores channel channels seater drawer door tier phase way ply page sided colour color star bed burner plate line socket step bedroom user');
 const TIME_UNITS = words('second seconds minute minutes hour hours day days week weeks month months year years');
@@ -85,6 +85,33 @@ const AFTER_TIME = words('payment terms notice warranty guarantee ago lead time 
 const PEOPLE = words('people staff men women children');
 const NOT_PLURAL = words('is as was has its this plus gas yes us thanks please sales');
 const STOP = words('of for at on in to and with from by or but per if so then the a an is are was will we i');
+
+// "Windows 11" and "ProBook 450" are names. Small figures such as "Office 5 chairs" are still counts.
+const PRODUCT_NAMES = words('windows office probook elitebook thinkpad latitude iphone ipad galaxy series');
+const SCREEN_SIZES = new Set([24, 27, 32, 40, 43, 49, 50, 55, 58, 65, 70, 75, 82, 85, 86, 98]);
+const SCREENS = words('tv tvs monitor monitors screen screens display displays television televisions');
+const PLACES = words('offices branches shops warehouses floors rooms sites locations buildings');
+
+// "cost of 500 bags" counts bags, while "budget of 500" and "our budget is 500" are amounts
+function isAmount(tok, first, last) {
+  const at = (i) => tok[i]?.t ?? '';
+  let k = first - 1;
+  let sawOf = false;
+  while (['of', 'is', ':', '=', 'about', 'around', 'approximately', 'roughly'].includes(at(k))) {
+    if (at(k) === 'of') sawOf = true;
+    k--;
+  }
+  if (!MONEY_WORDS.has(at(k))) return false;
+  const counted = phraseAfter(tok, last).some((w) => isPlural(w) && !['sounds', 'works', 'seems', 'covers', 'includes', 'fits'].includes(w));
+  return !(sawOf && counted && ['cost', 'costs', 'price', 'prices', 'quote'].includes(at(k)));
+}
+
+// A name must sit between the number and the street word, in the same clause
+function isAddress(tok, last) {
+  const rest = tok.slice(last + 1, last + 6).map((x) => x.t);
+  const stop = rest.findIndex((t) => [',', ';', '!', '?', ':', 'at', 'to', 'on', 'in', 'for'].includes(t));
+  return (stop < 0 ? rest : rest.slice(0, stop)).slice(1).some((t) => STREET_WORDS.has(t));
+}
 
 const isWord = (t) => /^[a-z]+$/.test(t);
 const isPlural = (t) => PEOPLE.has(t) || (t.length > 2 && t.endsWith('s') && !/(ss|us|is)$/.test(t) && !NOT_PLURAL.has(t));
@@ -114,17 +141,19 @@ function isQuantity(tok, first, last, value) {
   const before = at(first - 1);
   const after = at(last + 1) === '-' ? at(last + 2) : at(last + 1);
 
-  // Words earlier in the same clause, such as "budget of about" or "price:"
-  const lead = [];
-  for (let i = first - 1; i >= 0 && lead.length < 3; i--) {
-    if (/^[.!?;,]$/.test(at(i))) break;
-    lead.push(at(i));
-  }
-  if (lead.some((w) => MONEY_WORDS.has(w)) || MONEY_WORDS.has(after)) return false;
+  if (MONEY_WORDS.has(before) || MONEY_WORDS.has(after) || isAmount(tok, first, last)) return false;
+  if (value >= 7 && PRODUCT_NAMES.has(before)) return false;
+  // "65 UHD TVs" is a screen size
+  if (SCREEN_SIZES.has(value) && (['uhd', 'hd'].includes(after) || (after === '4' && at(last + 2) === 'k'))
+    && phraseAfter(tok, last).some((w) => SCREENS.has(w))) return false;
+  // "we have 2 offices and need chairs": the places are not what is being ordered
+  if (PLACES.has(after) && (['our', 'the'].includes(before)
+    || tok.slice(last + 2, last + 6).some((x) => ['need', 'needs', 'require', 'requires', 'want', 'wants', 'that'].includes(x.t)))) return false;
+  if (['working', 'business'].includes(after) && TIME_UNITS.has(at(last + 2)) && ['within', 'in', 'after'].includes(before)) return false;
   if (DATE_WORDS.has(before) || DATE_WORDS.has(after) || (value >= 2020 && value <= 2035)) return false;
   if (LABEL_BEFORE.has(before) || (before === '.' && at(first - 2) === 'no') || (before === 'to' && at(first - 2) === 'up')) return false;
   if (MEASURES.has(after)) return false;
-  if (tok.slice(last + 1, last + 6).some((x) => STREET_WORDS.has(x.t))) return false;
+  if (isAddress(tok, last)) return false;
   // "in 3 days", "30 days payment", "2 year warranty" are timing, not quantities
   if (TIME_UNITS.has(after) && (['within', 'in', 'after', 'every', 'next'].includes(before) || AFTER_TIME.has(at(last + 2)))) return false;
 
@@ -252,6 +281,19 @@ export function quoteSupports(quote, quantity, message = quote) {
   return true;
 }
 
+// The customer's own sentence around a quote, so a person can compare it with the figure
+function sourceSentence(enquiry, quote) {
+  const q = normal(quote);
+  const sentence = q && enquiry.split(/(?<=[.!?])\s+|\n+/).find((s) => normal(s).includes(q));
+  if (!sentence) return null;
+  const text = clean(sentence, 4000);
+  const from = Math.max(0, text.toLowerCase().indexOf(q) - 60);
+  const to = from + Math.max(160, q.length + 100);
+  return `${from ? '…' : ''}${text.slice(from, to).trim()}${to < text.length ? '…' : ''}`;
+}
+
+const hasNumber = (text) => numbersIn(normal(text)).found.length > 0;
+
 // Treat the model's answer as untrusted: keep only what passes these checks
 export function validate(output, enquiry, catalogue) {
   if (!output || !Array.isArray(output.items)) throw new Error('Unexpected AI response');
@@ -265,6 +307,9 @@ export function validate(output, enquiry, catalogue) {
       description: clean(item?.description, 120),
       quantity: supported ? Math.round(q * 100) / 100 : null,
       quantityQuote: supported ? quote : null,
+      // A number was offered and is in the message, but could not be confirmed as a quantity
+      quantityUnclear: !supported && typeof q === 'number' && Boolean(quote) && source.includes(normal(quote)) && hasNumber(quote),
+      sourceText: quote ? sourceSentence(enquiry, quote) : null,
       specifications: clean(item?.specifications, 200),
       productId: ids.has(item?.product_id) ? item.product_id : null,
       missing: list(item?.missing)
