@@ -145,3 +145,101 @@ browserTest('editing a saved ZAR quotation never turns its amounts into USD', as
   assert.deepEqual(updated.items, [{ desc: 'Custom installation labour', qty: 3, price: 6 }]);
   assert.deepEqual(Object.keys(updated), Object.keys(saved));
 });
+
+const openProducts = async (page, base) => { await page.goto(`${base}#/products`); };
+const amount = (page) => page.inputValue('#modal [name=discount]');
+const type = (page, value) => page.selectOption('#modal [name=discountType]', value);
+
+browserTest('a fixed discount never reappears in another currency after switching types', async ({ page, base, row, currency }) => {
+  await page.goto(`${base}#/quotations`);
+  await page.click('[data-action=new-quote]');
+  await row(0).locator('.f-desc').fill('Work');
+  await row(0).locator('.f-price').fill('1000');
+  await type(page, 'amount');
+  await page.fill('#modal [name=discount]', '50');
+  await type(page, 'percent');
+  await currency('ZAR');
+  await type(page, 'amount');
+  assert.equal(await amount(page), '0');
+
+  await page.fill('#modal [name=discount]', '900');
+  await type(page, 'percent');
+  await page.fill('#modal [name=discount]', '10');
+  for (let i = 0; i < 3; i++) {
+    await currency('USD');
+    assert.equal(await amount(page), '10');
+    await type(page, 'amount');
+    assert.equal(await amount(page), '50');
+    await currency('ZAR');
+    assert.equal(await amount(page), '900');
+    await type(page, 'percent');
+    assert.equal(await amount(page), '10');
+  }
+});
+
+browserTest('a saved discounted quotation keeps its discount and totals safe while editing', async ({ page, base, row, currency, quotes }) => {
+  await page.goto(`${base}#/quotations`);
+  await page.click('[data-action=new-quote]');
+  await row(0).locator('.f-desc').fill('Work');
+  await row(0).locator('.f-price').fill('1000');
+  await type(page, 'amount');
+  await page.fill('#modal [name=discount]', '50');
+  await page.click('#modal button[type=submit]');
+  const saved = (await quotes())[0];
+  assert.equal(saved.discount, 50);
+
+  await page.click(`#view [data-action=view-quote][data-id="${saved.id}"]`);
+  await page.click('#modal [data-action=edit-quote]');
+  await type(page, 'percent');
+  assert.equal(await amount(page), '0');
+  await currency('ZAR');
+  await type(page, 'amount');
+  assert.equal(await amount(page), '0');
+  await row(0).locator('.f-price').fill('18000');
+  assert.doesNotMatch(await page.textContent('#modal .totals'), /Discount/);
+  assert.match(await page.textContent('#modal .totals'), /18[\s,]?000/);
+
+  await currency('USD');
+  assert.equal(await amount(page), '50');
+  assert.equal(await row(0).locator('.f-price').inputValue(), '1000');
+  await page.click('#modal button[type=submit]');
+  assert.deepEqual((await quotes())[0], saved);
+});
+
+browserTest('a catalogue price is never relabelled as another currency', async ({ page, base, row, currency }) => {
+  const price = () => page.inputValue('#modal [name=price]');
+  const product = () => page.evaluate(() => JSON.parse(localStorage.getItem('quotepilot.v1')).products.find((p) => p.name === 'Probe item'));
+  await openProducts(page, base);
+  await page.click('[data-action=new-product]');
+  await page.fill('#modal [name=name]', 'Probe item');
+  await currency('USD');
+  await page.fill('#modal [name=price]', '850');
+  await page.click('#modal button[type=submit]');
+  const { id } = await product();
+
+  // Selecting it on a quotation and changing that quotation's currency
+  await page.goto(`${base}#/quotations`);
+  await page.click('[data-action=new-quote]');
+  await page.selectOption('#catalogue', id);
+  assert.equal(await row(0).locator('.f-price').inputValue(), '850');
+  await currency('ZAR');
+  assert.equal(await row(0).locator('.f-price').inputValue(), '');
+  await page.click('#modal [data-action=close-modal]');
+
+  // Editing the product itself
+  await openProducts(page, base);
+  await page.click(`#view [data-action=edit-product][data-id="${id}"]`);
+  await currency('ZAR');
+  assert.equal(await price(), '');
+  await page.click('#modal button[type=submit]'); // blocked: price missing
+  assert.equal((await product()).currency, 'USD');
+  await page.fill('#modal [name=price]', '15000');
+  for (let i = 0; i < 3; i++) {
+    await currency('USD');
+    assert.equal(await price(), '850');
+    await currency('ZAR');
+    assert.equal(await price(), '15000');
+  }
+  await page.click('#modal button[type=submit]');
+  assert.deepEqual([(await product()).price, (await product()).currency], [15000, 'ZAR']);
+});

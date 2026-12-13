@@ -649,11 +649,17 @@
       input.value = row.prices[to] || fromCatalogue;
       setPriceFlag(row, input.value !== '' ? '' : row.dataset.product ? priceWarning(product, to) : `Enter the price in ${to}`);
     });
-    if (val(form, 'discountType') === 'amount') {
-      const discount = form.elements.discount;
-      form.discounts = { ...form.discounts, [from]: discount.value };
-      discount.value = form.discounts[to] || 0;
-    }
+  }
+
+  // A percentage and each currency's fixed discount are separate values, so a number
+  // entered as one is never reread as another
+  function switchDiscount(form, type, currency) {
+    const key = () => (form.dataset.discountType === 'amount' ? `amount:${form.dataset.currency}` : 'percent');
+    const input = form.elements.discount;
+    form.discounts = { ...form.discounts, [key()]: input.value };
+    form.dataset.discountType = type;
+    form.dataset.currency = currency;
+    input.value = form.discounts[key()] || 0;
   }
 
   // A retyped line is no longer that catalogue product
@@ -847,8 +853,8 @@
         <label class="field full"><span>Name</span><input name="name" required maxlength="100" value="${esc(p.name)}"></label>
         <label class="field"><span>Type</span><select name="type">${['Product', 'Service'].map((t) => `<option${t === p.type ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
         <label class="field"><span>Unit</span><input name="unit" required maxlength="20" value="${esc(p.unit)}"></label>
-        <label class="field"><span>Price</span><input name="price" type="number" inputmode="decimal" min="0" step="0.01" required value="${esc(p.price)}"></label>
         <label class="field"><span>Currency</span><select name="currency">${currencyOptions(p.currency)}</select></label>
+        <label class="field"><span>Price</span><input name="price" type="number" inputmode="decimal" min="0" step="0.01" required value="${esc(p.price)}"></label>
       </div>`,
       formButtons(id ? 'Save changes' : 'Add item'),
       (form) => {
@@ -860,6 +866,7 @@
         if (!id) goTo('products');
         commit(id ? 'Item updated' : 'Item added');
       });
+    $('form', modal).dataset.priceCurrency = p.currency;
   }
 
   const lineItem = (item = { desc: '', qty: 1, price: '' }) => `<div class="line-item"${item.product ? ` data-product="${esc(item.product.id)}"` : ''}>
@@ -966,6 +973,7 @@
       });
     const form = $('form', modal);
     form.dataset.currency = val(form, 'currency');
+    form.dataset.discountType = val(form, 'discountType');
     fillCatalogue(form);
     updateTotals(form);
 
@@ -1676,12 +1684,24 @@
       const from = form.dataset.currency;
       if (from !== t.value) {
         switchCurrency(form, from, t.value);
-        form.dataset.currency = t.value;
+        switchDiscount(form, form.dataset.discountType, t.value);
         form.dataset.repriced = '1';
       }
       fillCatalogue(form);
       updateTotals(form);
       toast('Currency changed. Prices are not converted: enter any that are blank.');
+    } else if (t.name === 'discountType') {
+      const form = t.closest('form');
+      switchDiscount(form, t.value, form.dataset.currency);
+      updateTotals(form);
+    } else if (t.name === 'currency' && t.closest('form')?.dataset.priceCurrency) {
+      // Catalogue product: the same rule as quotation lines
+      const form = t.closest('form');
+      const input = form.elements.price;
+      form.prices = { ...form.prices, [form.dataset.priceCurrency]: input.value };
+      form.dataset.priceCurrency = t.value;
+      input.value = form.prices[t.value] ?? '';
+      if (input.value === '') toast(`Prices are not converted. Enter the price in ${t.value}.`);
     }
   });
 
